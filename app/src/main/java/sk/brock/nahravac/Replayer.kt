@@ -2291,7 +2291,7 @@ class Replayer(
             logScreen("yt Visibility", YT)
             if (dry) logTreeNow(YT)
             if (pub == null) return bail("voľba Public sa nenašla")
-            tap(pub)
+            click(pub)   // ACTION_CLICK na popise tu nič neurobí, treba ťuknutie na súradnice
             sleepStoppable(800)
             for (i in 1..3) {
                 if (pollApp(YT, 2_500L) { has(it, "Add details") } != null) break
