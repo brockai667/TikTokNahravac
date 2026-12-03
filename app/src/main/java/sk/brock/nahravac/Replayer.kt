@@ -2293,8 +2293,10 @@ class Replayer(
             if (pub == null) return bail("voľba Public sa nenašla")
             tap(pub)
             sleepStoppable(800)
-            if (pollApp(YT, 2_500L) { has(it, "Add details") } == null) {
-                val upNode = exact(appNodes(YT), "Navigate up")
+            for (i in 1..3) {
+                if (pollApp(YT, 2_500L) { has(it, "Add details") } != null) break
+                val nodes = appNodes(YT)
+                val upNode = exact(nodes, "Back") ?: exact(nodes, "Navigate up")
                 if (upNode != null) tap(upNode) else back()
             }
             if (pollApp(YT, 8_000L) { has(it, "Add details") } == null) return bail("po Visibility sa Add details nevrátil")
