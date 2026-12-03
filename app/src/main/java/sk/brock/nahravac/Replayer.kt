@@ -2292,6 +2292,15 @@ class Replayer(
             if (dry) logTreeNow(YT)
             if (pub == null) return bail("voľba Public sa nenašla")
             click(pub)   // ACTION_CLICK na popise tu nič neurobí, treba ťuknutie na súradnice
+            // YouTube sa pri Public pýta "Remember that anyone can see public videos" – Got it (Damián povolil 3. 12.).
+            val gotIt = pollApp(YT, 4_000L) { exact(it, "Got it") }
+            if (gotIt != null) {
+                plog("yt: potvrdzujem Got it pri Public")
+                if (!tap(gotIt)) click(gotIt)
+                sleepStoppable(1_200)
+                val still = exact(appNodes(YT), "Got it")
+                if (still != null) click(still)
+            }
             sleepStoppable(800)
             for (i in 1..3) {
                 if (pollApp(YT, 2_500L) { has(it, "Add details") } != null) break
