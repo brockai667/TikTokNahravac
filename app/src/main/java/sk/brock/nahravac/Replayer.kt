@@ -2281,6 +2281,25 @@ class Replayer(
             if (pollApp(YT, 8_000L) { has(it, "Add details") } == null) return bail("po popise sa Add details nevrátil")
         }
 
+        // Visibility: od 3. 12. YouTube na niektorých kanáloch predvolí Private ("Videos are now private by default").
+        // Prepneme na Public pre toto jedno video; tvrdá kontrola nižšie ostáva a pri neúspechu sa nič neodošle.
+        val visRow = appNodes(YT).let { nodes -> exact(nodes, "Private") ?: exact(nodes, "Unlisted") }
+        if (visRow != null) {
+            plog("yt: viditeľnosť je ${labels(visRow).firstOrNull()}, prepínam na Public")
+            tap(visRow)
+            val pub = pollApp(YT, 10_000L) { nodes -> if (has(nodes, "Add details") == null) exact(nodes, "Public") else null }
+            logScreen("yt Visibility", YT)
+            if (dry) logTreeNow(YT)
+            if (pub == null) return bail("voľba Public sa nenašla")
+            tap(pub)
+            sleepStoppable(800)
+            if (pollApp(YT, 2_500L) { has(it, "Add details") } == null) {
+                val upNode = exact(appNodes(YT), "Navigate up")
+                if (upNode != null) tap(upNode) else back()
+            }
+            if (pollApp(YT, 8_000L) { has(it, "Add details") } == null) return bail("po Visibility sa Add details nevrátil")
+        }
+
         // Tvrdá kontrola pred odoslaním
         sleepStoppable(500)
         var fin = appNodes(YT)
