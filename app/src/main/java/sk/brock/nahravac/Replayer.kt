@@ -813,13 +813,26 @@ class Replayer(
     private fun readTiles(nodes: List<AccessibilityNodeInfo>): List<Tile> = nodes.mapNotNull { n ->
         if (cls(n) != CLS_TOGGLE) return@mapNotNull null
         val t = txt(n) ?: return@mapNotNull null
-        if (!t.contains(", @") || !t.contains("Posted")) return@mapNotNull null
+        // do 2. 12.: „popis, @účet, Posted …“; od 3. 12.: „26 min left @účet popis“
+        val old = t.contains(", @") && t.contains("Posted")
+        if (!old && !(t.contains("@") && MIN_LEFT.containsMatchIn(t))) return@mapNotNull null
         Tile(n, norm(t), n.isChecked)
+    }
+
+    private val MIN_LEFT = Regex("""\d+\s*(min|sec|m|s)\w*\s*left""", RegexOption.IGNORE_CASE)
+
+    /** Nový tvar dlaždice: za „@“ ide účet a hneď za ním popis; vráti popis, keď účet sedí presne, inak null. */
+    private fun tileBody(t: Tile, acct: String): String? {
+        if (!MIN_LEFT.containsMatchIn(t.text)) return null
+        val rest = t.text.substringAfter('@', "")
+        if (!rest.lowercase(Locale.ROOT).startsWith(acct)) return null
+        return rest.substring(acct.length).trim()
     }
 
     /** Cieľová dlaždica: text začína popisom (prvých 40 znakov) a obsahuje „, @účet,“. */
     private fun isTarget(t: Tile, prefix: String, acct: String): Boolean =
-        t.text.startsWith(prefix) && t.text.lowercase(Locale.ROOT).contains(", @$acct,")
+        (t.text.startsWith(prefix) && t.text.lowercase(Locale.ROOT).contains(", @$acct,")) ||
+            tileBody(t, acct)?.startsWith(prefix) == true
 
     /**
      * Viac dlaždíc s rovnakým začiatkom popisu a účtom (TikTok aj Instagram majú pri chatdiff ten istý handle):
@@ -834,7 +847,9 @@ class Replayer(
         val full = norm(caption).lowercase(Locale.ROOT)
         if (full.isNotEmpty()) {
             fun common(t: Tile): Int {
-                val a = t.text.lowercase(Locale.ROOT)
+                var a = t.text.lowercase(Locale.ROOT)
+                val at = a.indexOf(full.take(20))                 // nový tvar: popis nie je na začiatku textu dlaždice
+                if (at > 0) a = a.substring(at)
                 var i = 0
                 while (i < a.length && i < full.length && a[i] == full[i]) i++
                 return i
@@ -853,6 +868,9 @@ class Replayer(
 
     private fun findRequirementsBox(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? =
         nodes.firstOrNull { cls(it) == CLS_CHECKBOX && txt(it)?.contains("read the requirements", ignoreCase = true) == true }
+            // od 3. 12. je CheckBox bez textu a veta je v susednom TextView
+            ?: nodes.firstOrNull { cls(it) == CLS_CHECKBOX && txt(it).isNullOrBlank() }
+                ?.takeIf { nodes.any { n -> cls(n) == CLS_TEXTVIEW && txt(n)?.contains("read the requirements", ignoreCase = true) == true } }
 
     /** Ťuk na uzol: ACTION_CLICK, ak ho uzol neprijme, gesto do stredu (nikdy oboje). */
     private fun tap(node: AccessibilityNodeInfo): Boolean {
@@ -946,7 +964,11 @@ class Replayer(
         openCampaignDialog(label, url)?.let { return it }
 
         // c) dialóg „Choose clips“
-        val chooseNode = pollChrome(CHOOSE_WAIT_MS) { nodes -> nodes.firstOrNull { txt(it)?.contains("Choose clips") == true } }
+        // od 3. 12. sa dialóg volá „Submit“; nadpis sa berie len vtedy, keď je v dialógu aj pole požiadaviek
+        val chooseNode = pollChrome(CHOOSE_WAIT_MS) { nodes ->
+            nodes.firstOrNull { txt(it)?.contains("Choose clips") == true }
+                ?: nodes.firstOrNull { cls(it) == CLS_TEXTVIEW && txt(it) == "Submit" && onScreen(it) }?.takeIf { hasDialog(nodes) && readTiles(nodes).isNotEmpty() }
+        }
         if (chooseNode == null) {
             // 23. 11.: dialóg sa často otvorí v stave „No new clips yet“ (príspevok ešte nezaindexovaný) alebo pomaly;
             // oboje sa opraví samo, preto nový pokus o 60 s namiesto konečného zlyhania.
@@ -1074,7 +1096,7 @@ class Replayer(
 
     private fun dialogHeading(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? = nodes.firstOrNull { n ->
         val t = txt(n)
-        t != null && (t.contains("Choose clips") || t.contains("No new clips yet")) && onScreen(n)
+        t != null && (t.contains("Choose clips") || t.contains("No new clips yet") || (t == "Submit" && cls(n) == CLS_TEXTVIEW)) && onScreen(n)
     }
 
     /** EditText v dialógu: pod nadpisom dialógu a nikdy nie adresný riadok Chrome (hore, y < 230). */
