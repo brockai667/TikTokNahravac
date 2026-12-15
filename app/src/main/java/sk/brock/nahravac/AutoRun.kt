@@ -2,6 +2,7 @@ package sk.brock.nahravac
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.os.BatteryManager
 import android.os.PowerManager
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
@@ -94,12 +95,16 @@ object AutoRun {
                     val subs = dueSubmits(app)
                     if (subs.isEmpty()) {
                         note("ziadny novy diel")
+                    } else if (!wakeScreen(app)) {
+                        note("preskocene – obrazovka sa nerozsvietila")
                     } else if (svc?.runSubmits(subs) == true) {
                         Log.i(TAG, "auto: kampane (${subs.size})")
                         lastState = "kampane"
                     } else {
                         note("preskocene – sluzba je zaneprazdnena")
                     }
+                } else if (!wakeScreen(app)) {
+                    note("preskocene – obrazovka sa nerozsvietila")
                 } else if (svc?.runAll(items) == true) {
                     for (item in items) Store.addAutoTry(app, item.episode.key)
                     Log.i(TAG, "auto: spustene (${items.size})")
@@ -140,6 +145,10 @@ object AutoRun {
         }
         Thread {
             try {
+                if (!wakeScreen(app)) {
+                    Log.w(TAG, "auto: kampane preskocene – obrazovka sa nerozsvietila")
+                    return@Thread
+                }
                 val subs = dueSubmits(app)
                 if (subs.isEmpty()) {
                     Log.i(TAG, "auto: kampane (0)")
@@ -161,9 +170,53 @@ object AutoRun {
         if (svc.isBusy()) return "uz nieco bezi"
         if (TikTokShare.installedPackage(app) == null) return "TikTok nie je nainstalovany"
         val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
-        if (!pm.isInteractive) return "obrazovka je vypnuta"
-        val km = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        if (km.isKeyguardLocked) return "telefon je zamknuty"
+        // Zhasnutá obrazovka nevadí: keď je čo nahrať, rozsvieti ju [wakeScreen]. Zámok appka nikdy neodomyká.
+        if (pm.isInteractive && keyguard(app).isKeyguardLocked) return "telefon je zamknuty"
+        if (!pm.isInteractive) {
+            if (keyguard(app).isDeviceSecure) return "obrazovka je vypnuta a telefon ma zamok"
+            val bm = app.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            if (!bm.isCharging && bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) < MIN_BATTERY) return "slaba bateria"
+        }
         return null
+    }
+
+    private fun keyguard(app: Context) = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+
+    /** Mimo nabíjačky sa pod toľkými percentami obrazovka nerozsvecuje. */
+    private const val MIN_BATTERY = 15
+
+    /** Obrazovka ostane svietiť najviac takto dlho (zámok sa pustí skôr, keď beh skončí). */
+    private const val WAKE_MAX_MS = 40 * 60_000L
+
+    /**
+     * Rozsvieti zhasnutú obrazovku a drží ju, kým beží nahrávanie (mobil mimo nabíjačky zhasne po dvoch minútach).
+     * Nič neodomyká: ak sa ukáže zámok, vráti false. Volať mimo hlavného vlákna.
+     */
+    @Suppress("DEPRECATION")
+    private fun wakeScreen(app: Context): Boolean {
+        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val lock = pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+            "nahravac:beh",
+        )
+        lock.setReferenceCounted(false)
+        lock.acquire(WAKE_MAX_MS)
+        var waited = 0
+        while (!pm.isInteractive && waited < 5_000) {
+            Thread.sleep(250)
+            waited += 250
+        }
+        if (waited > 0) Thread.sleep(1_500)
+        if (!pm.isInteractive || keyguard(app).isKeyguardLocked) {
+            lock.release()
+            return false
+        }
+        if (waited > 0) Log.i(TAG, "auto: obrazovka rozsvietena")
+        Thread {
+            Thread.sleep(15_000)
+            while (lock.isHeld && TikTokAccessibilityService.instance?.isBusy() == true) Thread.sleep(5_000)
+            if (lock.isHeld) lock.release()
+        }.apply { isDaemon = true }.start()
+        return true
     }
 }

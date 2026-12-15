@@ -6,6 +6,8 @@
         android:protectionLevel="signature" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Rozsvietenie obrazovky, keď je čo nahrať (AutoRun.wakeScreen). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Len pre Android 8-9; od Androidu 10 appka zapisuje do galerie cez MediaStore bez povolenia. -->
     <uses-permission
