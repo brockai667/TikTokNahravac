@@ -44,7 +44,7 @@ object PhonePosts {
     fun pending(ctx: Context, ep: Episode, enabled: Set<String>): List<String> {
         if (enabled.isEmpty() || target(ep) == null || !isFresh(ep)) return emptyList()
         return PLATFORMS.filter { p ->
-            p in enabled && !Store.isPostDone(ctx, key(ep, p)) && Store.postTries(ctx, key(ep, p)) < AutoRun.MAX_TRIES
+            p in enabled && ep.allows(p) && !Store.isPostDone(ctx, key(ep, p)) && Store.postTries(ctx, key(ep, p)) < AutoRun.MAX_TRIES
         }
     }
 

@@ -56,7 +56,7 @@ object AutoRun {
                 val eps = Repo.fetchEpisodes(ch, FETCH_LIMIT).filter { PhonePosts.isFresh(it) }.sortedBy { Repo.instantOf(it.due) }
                 val pick = pickNext(
                     eps,
-                    isDone = { Store.isDone(app, it.key) },
+                    isDone = { Store.isDone(app, it.key) || !it.allows("tiktok") },   // klip len pre YouTube/Instagram sa na TikTok nedáva
                     hasTriesLeft = { !auto || Store.autoTries(app, it.key) < MAX_TRIES },
                     phonePending = { PhonePosts.pending(app, it, phone).isNotEmpty() },
                 ) ?: continue

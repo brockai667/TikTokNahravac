@@ -2056,9 +2056,10 @@ class Replayer(
 
     // ---- YouTube ----
 
-    private fun ytTitle(title: String): String {
+    /** [tag] = pridať #shorts; pri klipoch s #ad nie, kampane chcú #Ad ako prvý hashtag. */
+    private fun ytTitle(title: String, tag: Boolean = true): String {
         var t = norm(title)
-        if (!t.contains("#shorts", ignoreCase = true) && t.length + 8 <= 100) t += " #shorts"
+        if (tag && !t.contains("#shorts", ignoreCase = true) && t.length + 8 <= 100) t += " #shorts"
         t = t.take(100)
         if (t.isNotEmpty() && t.last().isHighSurrogate()) t = t.dropLast(1)
         return t
@@ -2177,7 +2178,7 @@ class Replayer(
     private fun postYoutube(ep: Episode, uri: Uri, dry: Boolean): SubmitResult {
         val t = PhonePosts.target(ep) ?: return pfail("sada nemá cieľ")
         val name = t.ytName
-        val title = ytTitle(ep.titleFor(PhonePosts.YOUTUBE))
+        val title = ytTitle(ep.titleFor(PhonePosts.YOUTUBE), tag = !ep.needsDisclosure(PhonePosts.YOUTUBE))
         val caption = ep.captionFor(PhonePosts.YOUTUBE)
         overlay.show("YouTube: ${ep.channel.name} – prepínam kanál…", stopButton())
         ytSwitchChannel(name)?.let { return it }
@@ -2239,7 +2240,8 @@ class Replayer(
             audience = true
         }
 
-        // Description (nepovinné)
+        // Description (povinné len pri klipe s označením reklamy #ad)
+        var described = false
         var dRow = pollScrolling(YT) { has(it, "Add description", editable = true) }
         if (dRow == null) {
             // Popis býva až pod „Show more“.
@@ -2270,6 +2272,7 @@ class Replayer(
             } else {
                 val ok = setNodeText(ed, caption)
                 sleepStoppable(500)
+                described = ok
                 plog("yt: popis ${if (ok) "zapísaný" else "sa nezapísal"}")
                 if (!inline) for (i in 1..3) {
                     val upNode = exact(appNodes(YT), "Navigate up")
@@ -2280,6 +2283,8 @@ class Replayer(
             }
             if (pollApp(YT, 8_000L) { has(it, "Add details") } == null) return bail("po popise sa Add details nevrátil")
         }
+
+        if (!described && ep.needsDisclosure(PhonePosts.YOUTUBE)) return bail("popis s #ad sa nezapísal, bez neho sa klip nezverejní")
 
         // Visibility: od 3. 12. YouTube na niektorých kanáloch predvolí Private ("Videos are now private by default").
         // Prepneme na Public pre toto jedno video; tvrdá kontrola nižšie ostáva a pri neúspechu sa nič neodošle.

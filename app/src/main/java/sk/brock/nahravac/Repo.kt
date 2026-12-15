@@ -143,6 +143,9 @@ object Repo {
                 campaignUrl = o.str("campaign_url"),
                 captions = o.strMap("captions"),
                 titles = o.strMap("titles"),
+                platforms = o.optJSONArray("platforms")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).trim().lowercase(Locale.ROOT).ifEmpty { null } }.toSet()
+                } ?: emptySet(),
             )
         }
     }

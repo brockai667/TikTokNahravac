@@ -47,7 +47,14 @@ data class Episode(
     val captions: Map<String, String> = emptyMap(),
     /** Názvy podľa platformy (pole `titles` vo feede: "youtube"); prázdne = platí [title]. */
     val titles: Map<String, String> = emptyMap(),
+    /** Siete, na ktoré diel smie ísť (pole `platforms` vo feede: "tiktok", "youtube", "instagram"); prázdne = všetky. */
+    val platforms: Set<String> = emptySet(),
 ) {
+    fun allows(platform: String): Boolean = platforms.isEmpty() || platform.lowercase(Locale.ROOT) in platforms
+
+    /** Popis pre [platform] nesie povinné označenie reklamy (#ad), bez neho sa klip nesmie zverejniť. */
+    fun needsDisclosure(platform: String): Boolean = AD_TAG.containsMatchIn(captionFor(platform))
+
     fun captionFor(platform: String): String = captions[platform.lowercase(Locale.ROOT)]?.takeIf { it.isNotBlank() } ?: text
 
     fun titleFor(platform: String): String = titles[platform.lowercase(Locale.ROOT)]?.takeIf { it.isNotBlank() } ?: title
@@ -66,6 +73,10 @@ data class Episode(
             val withExt = if (segment.endsWith(".mp4", ignoreCase = true)) segment else "$segment.mp4"
             return "${channel.slug}_$withExt"
         }
+
+    private companion object {
+        val AD_TAG = Regex("(?i)#(ad|advertisement|sponsored)\\b")
+    }
 }
 
 /** Príspevok z Instagramu/YouTube (vyšiel cez Buffer), ktorý sa má odoslať do kampane Content Rewards (kľúč `submits` vo feede). */

@@ -214,7 +214,7 @@ class MainActivity : Activity() {
             val st = states[ch.name]
             if (st is ChannelState.Ok) {
                 val newest = st.episodes.firstOrNull() ?: continue
-                if (!Store.isDone(this, newest.key)) items.add(newest)
+                if (!Store.isDone(this, newest.key) && newest.allows("tiktok")) items.add(newest)
             }
         }
         return items
