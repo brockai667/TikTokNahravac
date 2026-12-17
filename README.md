@@ -2,12 +2,13 @@
 
 Malá Android appka (Kotlin, obyčajné Views), ktorá nahráva videá z faceless fabrík na TikTok priamo z telefónu (natívny upload) namiesto Buffera. Appka sa **raz naučí postup nahrávania** (ty ho raz urobíš rukou) a potom ho za teba zopakuje pre každý kanál. Účet kanála v TikToku prepína sama.
 
-## Čo robí (0.5.2)
+## Čo robí (0.6.0)
 
 - Pre každý kanál z `app/src/main/assets/channels.json` (Plain Sight, Suddenly Rich, ColdCaseDaily, MindBlownDaily, BrainHeist – všetky účty sú prihlásené v jednom TikToku) načíta najnovšie diely z fabriky.
 - Jedno veľké tlačidlo **▶ Nahrať N videí na TikTok**: pre každý kanál stiahne najnovší diel (obal + video) do galérie (`DCIM/TikTokNahravac`, video je najnovšie), v TikToku prepne na správny účet a prehrá naučený postup: + → Upload → prvé video → Next → (obal) → popis → Post.
 - Hlavička ukazuje nájdený balík TikToku a stav služby dostupnosti.
 - **Obal:** spolu s videom appka do galérie uloží aj obal epizódy (`<názov>-cover.jpg`, obrázok z fabriky; BrainHeist ho nemá, preto snímka z videa v čase 1 s). Obal sa ukladá vždy **pred** videom, takže najnovší obrázok je obal a najnovšia vec celkovo je **video**.
+- **Nočné nahrávanie (od 0.6.0):** ak ho zapneš, telefón sa v nastavený čas (predvolene 4:00) sám rozsvieti, odomkne tvojím PINom, nahrá nové diely a zase sa zamkne. Pozri nižšie.
 - **Posledné stiahnutie** – riadok pod tlačidlom: názov, veľkosť, priečinok, dĺžka a odkiaľ je obal, ako ich vidí galéria. **Otvoriť galériu** otvorí naposledy stiahnuté video.
 
 ## Inštalácia APK
@@ -55,12 +56,34 @@ Učenie sa dá spustiť aj ručne: pri diele **Viac možností** → **Naučiť 
 ## Stav v appke
 
 - Nad tlačidlom: **„Na nahratie: N (Plain Sight #4, …)“**, alebo **„Všetko je nahraté ✔“**. „⚠ Nenačítané“ = kanál sa nepodarilo načítať (sieť).
+- **„Nový diel za posledné 3 dni: N z M kanálov“** a **„⚠ Fabrika mlčí (nie chyba nahrávania): …“** – fabrika nedodala nový diel dlhšie než 3 dni (podľa termínu / vytvorenia najnovšieho dielu). Appka vtedy nemá čo nahrať; treba skontrolovať fabriku, nie telefón. Na karte kanála je to riadok **„⚠ Fabrika nedodala nič od d. M.“**.
 - Karta kanála: „názov · @handle“ a pri dieloch:
   - **⏳ Čaká na nahratie** – najnovší diel, ktorý appka ešte nenahrala (nahrá ho tlačidlo hore),
   - **✔ Nahraté appkou d.M. HH:mm** – nahraté z tohto telefónu (čas, kedy appka diel označila),
   - **– staršie, nenahráva sa** – appka nahráva vždy len najnovší diel kanála,
   - **„Staršie diely (pred …) poslal na TikTok Buffer.“** – pri kanáloch s `since` (staršie diely sa vôbec neukazujú).
 - **Viac možností** na karte rozbalí tlačidlá pri dieloch: Stiahnuť + text, Naučiť postup, Nahrať automaticky (len tento diel), Otvoriť v TikToku (ručné zdieľanie), Označiť hotovo / Zrušiť označenie.
+
+## Nočné nahrávanie
+
+Sekcia **Nočné nahrávanie** v appke (pod Nastaveniami dostupnosti):
+
+- **Nahrávať samo v noci** (predvolene vypnuté) a **Čas** (predvolene 4:00). Budík je presný (`setAlarmClock`); po reštarte telefónu, aktualizácii appky a zmene času sa naplánuje znova.
+- **Zadať PIN** – PIN zámky obrazovky zadáš raz, dvakrát pre kontrolu. Ostane len v tomto telefóne, zašifrovaný kľúčom v Android Keystore (appka nemá zálohu ani internetový prenos PINu, nikde ho neukazuje ani nezapisuje do diagnostiky). **Zmazať PIN** ho zmaže a nočné nahrávanie vypne. Heslo s písmenami ide tiež (zaškrtni „Heslo s písmenami“); vzor (pattern) nie.
+- **Vyskúšať odomknutie** – po Spustiť zamkni telefón; o 20 s sa sám rozsvieti, odomkne, prejde na plochu a zamkne. Výsledok príde v notifikácii.
+- Pod tým: ďalší beh a výsledok poslednej noci (rovnaký text ako notifikácia, napr. „Nočné nahrávanie: 3 z 3 hotové“, nenahraté kanály a tiché fabriky).
+
+Čo sa v noci deje: kontrola (služba beží, postup je naučený, batéria aspoň 15 % alebo nabíjačka, neprebieha hovor) → rozsvietenie → odomknutie → čakanie na sieť (najviac 90 s) → stíšenie médií → obnovenie všetkých kanálov (zlyhaný feed ešte 2×) → nahratie najnovšieho nového dielu každého kanála (rovnako ako veľké tlačidlo) → plocha → zamknutie, hlasitosť späť. Celý beh má strop 60 min. Ak telefón práve používaš (odomknutý so zapnutou obrazovkou), beh sa odloží o 10 min (najviac 6×), potom sa v ten deň vynechá. Ak počas behu ťukneš na kartu alebo na Stop, appka telefón na konci nezamkne.
+
+**Bezpečnosť PINu:** appka skúsi PIN **najviac raz za beh**. Ak telefón ostane zamknutý, ďalší pokus neurobí, nočné nahrávanie vypne a pošle notifikáciu – kým PIN nezadáš znova (opakované zlé PINy by mohli telefón zablokovať alebo vymazať). Ak nenájde celú klávesnicu zámku, nezadá nič (to sa nepočíta ako zlý PIN a nočné nahrávanie ostane zapnuté).
+
+Obmedzenia:
+
+- Po reštarte telefónu treba **prvé odomknutie urobiť rukou** – dovtedy Android nespustí službu dostupnosti ani neodomkne úložisko kľúčov.
+- Telefón nechaj v noci **na nabíjačke**, **zamknutý so zhasnutou obrazovkou, nie vypnutý**.
+- Samsung: Nastavenia → Batéria → Obmedzenia používania na pozadí → appku **nedávaj** medzi „uspávané“ / „hlboko uspávané“ (pridaj ju k „nikdy neuspávaným“), inak budík nemusí prísť.
+- Android 12: ak appka nemá povolenie „Budíky a pripomienky“, beh príde nepresne (appka pri zapnutí otvorí nastavenie).
+- Zámok vzorom appka nevie; pri inom rozložení klávesnice zámku (One UI) skončí bez zadania a ohlási to.
 
 ## Diagnostika
 

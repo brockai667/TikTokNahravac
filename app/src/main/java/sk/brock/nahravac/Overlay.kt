@@ -90,6 +90,11 @@ class Overlay(private val service: AccessibilityService) {
     /** Prehrávanie práve posiela gesto: všetky naše okná sú nedotykové (mení sa len na hlavnom vlákne). */
     private var replayPass = false
 
+    /** Čas (uptime ms) posledného dotyku karty používateľom (ťahanie, tlačidlo); nočný beh potom telefón nezamkne. */
+    @Volatile
+    var touchedAt = 0L
+        private set
+
     /** Po zničení (vypnutie služby) sa karta už nikdy neobjaví, ani keď dobehne pracovné vlákno. */
     @Volatile
     private var destroyed = false
@@ -211,6 +216,7 @@ class Overlay(private val service: AccessibilityService) {
         status.setOnTouchListener(View.OnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    touchedAt = SystemClock.uptimeMillis()
                     startX = lp.x
                     startY = lp.y
                     touchX = e.rawX
@@ -270,6 +276,7 @@ class Overlay(private val service: AccessibilityService) {
             lp.rightMargin = dp(6)
             layoutParams = lp
             setOnClickListener {
+                touchedAt = SystemClock.uptimeMillis()
                 try {
                     b.action()
                 } catch (e: Exception) {

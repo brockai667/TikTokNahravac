@@ -69,7 +69,7 @@ object Repo {
     }
 
     /** ISO čas s posunom (aj „Z“) alebo len dátum (polnoc UTC); inak null. */
-    private fun instantOf(s: String?): Instant? {
+    fun instantOf(s: String?): Instant? {
         if (s == null) return null
         return try {
             OffsetDateTime.parse(s).toInstant()

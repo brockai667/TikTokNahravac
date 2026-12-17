@@ -62,6 +62,45 @@
     <string name="toast_busy">Služba práve niečo robí. Zastav to tlačidlom Stop na karte.</string>
     <string name="toast_no_macro">Najprv nauč postup.</string>
 
+    <!-- Tiché fabriky -->
+    <string name="channel_silent">⚠ Fabrika nedodala nič od %1$s</string>
+    <string name="channel_silent_none">⚠ Fabrika zatiaľ nedodala žiadny diel</string>
+    <string name="summary_factories">Nový diel za posledné 3 dni: %1$d %2$s %3$d %4$s</string>
+    <string name="summary_silent">⚠ Fabrika mlčí (nie chyba nahrávania): %1$s</string>
+
+    <!-- Nočné nahrávanie -->
+    <string name="night_title">Nočné nahrávanie</string>
+    <string name="night_switch">Nahrávať samo v noci</string>
+    <string name="night_time">Čas: %1$s</string>
+    <string name="pin_enter">Zadať PIN</string>
+    <string name="pin_change">Zmeniť PIN</string>
+    <string name="btn_test_unlock">Vyskúšať odomknutie</string>
+    <string name="night_next">Ďalší beh: %1$s</string>
+    <string name="night_off">Vypnuté.</string>
+    <string name="night_last">Posledná noc (%1$s): %2$s</string>
+    <string name="night_pin_bad">⚠ PIN minule nezabral – nočné nahrávanie je vypnuté. Zadaj PIN znova.</string>
+    <string name="night_inexact">Presný budík nie je povolený – beh môže prísť o pár minút neskôr. Povoľ „Budíky a pripomienky“.</string>
+    <string name="toast_night_on">Nočné nahrávanie zapnuté: %1$s. Nechaj telefón na nabíjačke.</string>
+    <string name="toast_night_need_macro">Pozor: postup ešte nie je naučený – bez neho nočný beh skončí chybou.</string>
+    <string name="pin_title">PIN na odomknutie</string>
+    <string name="pin_info">PIN ostane len v tomto telefóne, zašifrovaný kľúčom v Android Keystore, a appka ho nikam neposiela ani nezobrazuje.</string>
+    <string name="pin_hint1">PIN</string>
+    <string name="pin_hint2">PIN ešte raz</string>
+    <string name="pin_letters">Heslo s písmenami</string>
+    <string name="pin_save">Uložiť</string>
+    <string name="pin_clear">Zmazať PIN</string>
+    <string name="toast_pin_short">PIN musí mať aspoň 4 znaky.</string>
+    <string name="toast_pin_mismatch">PINy sa nezhodujú.</string>
+    <string name="toast_pin_saved">PIN uložený.</string>
+    <string name="toast_pin_cleared">PIN zmazaný. Nočné nahrávanie je vypnuté.</string>
+    <string name="toast_pin_failed">PIN sa nepodarilo uložiť (%1$s).</string>
+    <string name="test_title">Vyskúšať odomknutie</string>
+    <string name="test_text">Po ťuknutí na Spustiť zamkni telefón bočným tlačidlom. O 20 s sa sám rozsvieti, odomkne (jeden pokus), prejde na plochu a znova zamkne. Výsledok príde v notifikácii.</string>
+    <string name="test_start">Spustiť</string>
+    <string name="toast_test_started">Zamkni telefón teraz. O 20 s sa odomkne.</string>
+    <string name="toast_night_busy">Nočný beh alebo skúška už beží.</string>
+    <string name="notif_night_channel">Nočné nahrávanie</string>
+
     <!-- Učenie postupu -->
     <string name="btn_learn">Naučiť postup na tomto diele</string>
     <string name="btn_auto">Nahrať automaticky</string>
