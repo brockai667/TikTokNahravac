@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
 
-/** Malé úložisko v SharedPreferences: hotovo, Uri stiahnutého videa, potvrdenie pred uverejnením, požiadavka na výpis stromu. */
+/** Malé úložisko v SharedPreferences: hotovo, Uri stiahnutého videa, požiadavka na výpis stromu, nastavenia nočného behu. */
 object Store {
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences("nahravac", Context.MODE_PRIVATE)
@@ -65,6 +65,52 @@ object Store {
 
     fun clearDump(ctx: Context) {
         prefs(ctx).edit().putLong("dump_requested_at", 0L).apply()
+    }
+
+    // --- nočné nahrávanie (PIN je zvlášť v [PinStore]) ---
+
+    fun isNightOn(ctx: Context): Boolean = prefs(ctx).getBoolean("night_on", false)
+
+    fun setNightOn(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("night_on", on).apply()
+    }
+
+    /** Čas nočného behu v minútach od polnoci (predvolene 4:00). */
+    fun nightMinutes(ctx: Context): Int = prefs(ctx).getInt("night_minutes", 4 * 60)
+
+    fun setNightMinutes(ctx: Context, minutes: Int) {
+        prefs(ctx).edit().putInt("night_minutes", minutes).apply()
+    }
+
+    /** PIN nezabral (telefón ostal zamknutý) - nočné nahrávanie je vypnuté, kým majiteľ PIN nezadá znova. */
+    fun isNightPinBad(ctx: Context): Boolean = prefs(ctx).getBoolean("night_pin_bad", false)
+
+    fun setNightPinBad(ctx: Context, bad: Boolean) {
+        prefs(ctx).edit().putBoolean("night_pin_bad", bad).apply()
+    }
+
+    /** Koľkokrát sa dnešný nočný beh odložil (telefón sa používal). */
+    fun nightPostpones(ctx: Context): Int = prefs(ctx).getInt("night_postpones", 0)
+
+    fun setNightPostpones(ctx: Context, n: Int) {
+        prefs(ctx).edit().putInt("night_postpones", n).apply()
+    }
+
+    /** Výsledok posledného nočného behu (rovnaký text ako v notifikácii) a jeho čas (ms). */
+    fun nightResult(ctx: Context): String? = prefs(ctx).getString("night_result", null)
+
+    fun nightResultAt(ctx: Context): Long = prefs(ctx).getLong("night_result_at", 0L)
+
+    fun setNightResult(ctx: Context, text: String) {
+        prefs(ctx).edit().putString("night_result", text).putLong("night_result_at", System.currentTimeMillis()).apply()
+    }
+
+    /** Hlasitosť médií pred nočným behom (-1 = nič na obnovenie); obnoví sa aj po páde procesu. */
+    fun nightSavedVolume(ctx: Context): Int = prefs(ctx).getInt("night_saved_volume", -1)
+
+    fun setNightSavedVolume(ctx: Context, volume: Int) {
+        // commit: hodnota musí byť na disku skôr, než sa hlasitosť stíši
+        prefs(ctx).edit().putInt("night_saved_volume", volume).commit()
     }
 }
 

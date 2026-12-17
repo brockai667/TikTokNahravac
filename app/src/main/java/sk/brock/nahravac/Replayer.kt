@@ -28,6 +28,19 @@ class Replayer(
     /** Jedna položka fronty: epizóda a popis, ktorý sa vloží. */
     class Item(val episode: Episode, val caption: String)
 
+    /**
+     * Výsledok fronty pre nočný beh: [done] hotových z [total], [failed] = kanály, ktoré sa nenahrali, [unsure] = ťuk na
+     * Uverejniť bez potvrdenia, [userStopped] = Stop na karte, [error] = dôvod predčasného konca (napr. bez postupu).
+     */
+    class Report(
+        val total: Int,
+        val done: Int,
+        val failed: List<String>,
+        val unsure: List<String>,
+        val userStopped: Boolean,
+        val error: String?,
+    )
+
     private enum class Decision { RETRY, SKIP, STOP, CONFIRM }
 
     private enum class StepResult { OK, NOT_FOUND, FAILED }
@@ -137,6 +150,17 @@ class Replayer(
     @Volatile
     private var stopped = false
 
+    /** Stop stlačil používateľ (karta), nie strážca času nočného behu. */
+    @Volatile
+    private var userStopped = false
+
+    /** Beh bez obsluhy (nočný): nikdy sa nepýta ani neučí - také miesto skončí neúspechom. */
+    @Volatile
+    private var unattended = false
+
+    /** Dôvod predčasného konca bez obsluhy (napr. postup nie je naučený), inak null. Len na pracovnom vlákne. */
+    private var abortReason: String? = null
+
     private val decisions = LinkedBlockingQueue<Decision>()
     private val main = Handler(Looper.getMainLooper())
     private var note = ""
@@ -158,19 +182,41 @@ class Replayer(
     /** Kľúče účtov všetkých kanálov. */
     private val allKeys: List<String> by lazy { channels.flatMap { Accounts.keys(it) }.distinct() }
 
-    /** Spustí frontu na pozadí. False, ak už niečo beží alebo je fronta prázdna. */
-    fun runAll(items: List<Item>): Boolean {
+    /**
+     * Spustí frontu na pozadí. False, ak už niečo beží alebo je fronta prázdna. [unattendedRun] = nočný beh (nič sa
+     * nepýta ani neučí); [onFinish] sa zavolá presne raz na pracovnom vlákne, aj pri výnimke.
+     */
+    fun runAll(items: List<Item>, unattendedRun: Boolean = false, onFinish: ((Report) -> Unit)? = null): Boolean {
         if (items.isEmpty()) return false
-        return startThread { runQueue(items) }
+        return startThread(unattendedRun) {
+            val report = try {
+                runQueue(items)
+            } catch (e: Exception) {
+                // Chyba sa ukáže len dočasne (karta drží obrazovku zapnutú), výsledok ide do [onFinish].
+                val why = "Chyba: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+                overlay.setReplayPassThrough(false)
+                overlay.show(why)
+                overlay.hideAfter(30_000)
+                Report(items.size, 0, items.map { it.episode.channel.name }.distinct(), emptyList(), userStopped, why)
+            }
+            try {
+                onFinish?.invoke(report)
+            } catch (e: Exception) {
+            }
+        }
     }
 
     /** Učenie na epizóde [ep]: prepne účet, otvorí TikTok a nahráva dotyky. False, ak už niečo beží. */
-    fun learn(ep: Episode, caption: String): Boolean = startThread { learnUpload(ep, caption) }
+    fun learn(ep: Episode, caption: String): Boolean = startThread(false) { learnUpload(ep, caption) }
 
-    private fun startThread(block: () -> Unit): Boolean {
+    @Synchronized
+    private fun startThread(unattendedRun: Boolean, block: () -> Unit): Boolean {
         if (running) return false
         running = true
         stopped = false
+        userStopped = false
+        unattended = unattendedRun
+        abortReason = null
         decisions.clear()
         val thread = HandlerThread("nahravac-replay")
         thread.start()
@@ -191,8 +237,9 @@ class Replayer(
         return true
     }
 
-    /** Okamžite zastaví celú frontu aj učenie. */
-    fun stop() {
+    /** Okamžite zastaví celú frontu aj učenie. [byUser] = Stop na karte (nočný beh potom telefón nezamkne). */
+    fun stop(byUser: Boolean = false) {
+        if (byUser) userStopped = true
         stopped = true
         decisions.offer(Decision.STOP)
         main.post {
@@ -210,8 +257,9 @@ class Replayer(
      * Bez obsluhy: appka sa nikdy nepýta. Každý kanál má [EPISODE_ATTEMPTS] pokusov; kanál, ktorý nevyšiel, sa preskočí
      * (diagnostika sa uloží) a na konci ide ešte raz (2. kolo). Zastaví ju len Stop alebo nenaučený postup.
      */
-    private fun runQueue(items: List<Item>) {
+    private fun runQueue(items: List<Item>): Report {
         var okCount = 0
+        val doneKeys = HashSet<String>()
         var queue = items
         val failed = ArrayList<Item>()
         val unsure = ArrayList<Item>()
@@ -231,7 +279,10 @@ class Replayer(
                     }
                 }
                 when (outcome) {
-                    Outcome.DONE -> okCount++
+                    Outcome.DONE -> {
+                        okCount++
+                        doneKeys.add(item.episode.key)
+                    }
                     Outcome.UNSURE -> unsure.add(item)
                     Outcome.SKIPPED -> failed.add(item)
                     Outcome.STOPPED -> break@round
@@ -247,10 +298,16 @@ class Replayer(
         val names = failed.map { it.episode.channel.name }.distinct()
         val unsureNames = unsure.map { it.episode.channel.name }.distinct()
         val head = if (stopped) "Zastavené" else "Hotovo"
-        val tail = (if (names.isEmpty()) "" else "\nNepodarilo sa: ${names.joinToString()} (diagnostika uložená)") +
+        val tail = (abortReason?.let { "\n$it" } ?: "") +
+            (if (names.isEmpty()) "" else "\nNepodarilo sa: ${names.joinToString()} (diagnostika uložená)") +
             (if (unsureNames.isEmpty()) "" else "\nNeoverené, pozri profil: ${unsureNames.joinToString()}")
-        overlay.show("$head: $okCount z ${items.size} nahraných$tail")
+        overlay.show("$head: $okCount ${Feeds.zZo(items.size)} ${items.size} nahraných$tail")
         overlay.hideAfter(if (tail.isEmpty()) 6_000 else 30_000)
+        // Pre nočný beh: všetko, čo nie je hotové ani neoverené (aj nespustené po Stop / strážcovi času), je neúspech.
+        val unsureKeys = unsure.map { it.episode.key }.toSet()
+        val notDone = items.filter { it.episode.key !in doneKeys && it.episode.key !in unsureKeys }
+            .map { it.episode.channel.name }.distinct()
+        return Report(items.size, okCount, notDone, unsureNames, userStopped, abortReason)
     }
 
     /** Jeden kanál: stiahnutie a najviac [EPISODE_ATTEMPTS] pokusov, každý od spustenia TikToku. */
@@ -258,7 +315,12 @@ class Replayer(
         val ep = item.episode
         val steps = Macro.load(service)
         if (steps.isEmpty()) {
-            ask("Postup nie je naučený.", "Zavrieť" to Decision.STOP)
+            if (unattended) {
+                abortReason = "Postup nie je naučený."
+                stopped = true
+            } else {
+                ask("Postup nie je naučený.", "Zavrieť" to Decision.STOP)
+            }
             return Outcome.STOPPED
         }
         if (item.caption.isBlank()) {
@@ -457,6 +519,9 @@ class Replayer(
         if (path.isNotEmpty()) {
             if (playSwitch(path, ch, log) && verifySwitched(ch, keys)) return Outcome.DONE
             log.add("$attempt: naučená cesta nezabrala")
+        } else if (unattended) {
+            // Bez obsluhy sa cesta neučí (nikto by neťukal) - kanál skončí neúspechom.
+            log.add("$attempt: cesta prepnutia nie je naučená, bez obsluhy sa neučí")
         } else if (attempt == 1) {
             if (record(Recorder.Mode.SWITCH, "", ch) == Recorder.Result.ACCOUNT && verifySwitched(ch, keys)) {
                 return Outcome.DONE
@@ -692,6 +757,12 @@ class Replayer(
             }
             previous = step
         }
+        if (unattended) {
+            Diag.save(service, "Postup skončil bez kroku Uverejniť", name, null, 0, steps, runLog)
+            abortReason = "Postup nemá krok Uverejniť – nauč ho znova."
+            stopped = true
+            return Outcome.STOPPED
+        }
         ask("Postup skončil bez kroku Uverejniť.", "Zavrieť" to Decision.STOP)
         return Outcome.STOPPED
     }
@@ -758,7 +829,7 @@ class Replayer(
         overlay.show("▶ $name: krok $n/$total$note", stopButton())
     }
 
-    private fun stopButton() = OverlayButton("Stop") { stop() }
+    private fun stopButton() = OverlayButton("Stop") { stop(byUser = true) }
 
     // ------------------------------------------------------------------
     // Obrazovka a prvok kroku
@@ -1117,6 +1188,11 @@ class Replayer(
 
     /** Ukáže [text] s tlačidlami a čaká na rozhodnutie používateľa (bez časového limitu). Stop vráti STOP. */
     private fun ask(text: String, vararg options: Pair<String, Decision>): Decision {
+        if (unattended) {
+            // Bez obsluhy by otázka čakala navždy: koniec s neúspechom.
+            abortReason = text
+            return Decision.STOP
+        }
         decisions.clear()
         val buttons = options.map { (label, d) -> OverlayButton(label) { decisions.offer(d) } }
         overlay.show(text, *buttons.toTypedArray())

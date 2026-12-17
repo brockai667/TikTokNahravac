@@ -23,7 +23,7 @@ import java.util.Locale
  *
  * Appka sa "naučí postup" - [Recorder] cez lapač dotykov zaznamená ťuknutia, ktoré používateľ ručne urobí pri jednom
  * nahraní v TikToku, a [Replayer] ich potom prehrá pre ďalšie videá (účet prepína sám). Oboje beží IBA keď to
- * používateľ spustí v appke.
+ * používateľ spustí v appke, alebo v nastavený čas nočné nahrávanie ([NightRun]), ktoré zapína tiež používateľ.
  * Navyše ostala skrytá ladiaca funkcia: výpis stromu obrazovky TikToku do súboru (dlhé podržanie hlavičky v appke).
  */
 class TikTokAccessibilityService : AccessibilityService() {
@@ -105,12 +105,32 @@ class TikTokAccessibilityService : AccessibilityService() {
         return r.learn(ep, caption)
     }
 
-    /** Stiahne a nahrá všetky položky po jednej; False, ak je služba zaneprázdnená. */
-    fun runAll(items: List<Replayer.Item>): Boolean {
+    /**
+     * Stiahne a nahrá všetky položky po jednej; False, ak je služba zaneprázdnená. [unattended] = nočný beh
+     * (nič sa nepýta ani neučí), [onFinish] dostane výsledok (na pracovnom vlákne).
+     */
+    fun runAll(
+        items: List<Replayer.Item>,
+        unattended: Boolean = false,
+        onFinish: ((Replayer.Report) -> Unit)? = null,
+    ): Boolean {
         if (isBusy()) return false
         val r = replayer ?: return false
-        return r.runAll(items)
+        return r.runAll(items, unattended, onFinish)
     }
+
+    /** Zastaví bežiace nahrávanie (nočný strážca času: [byUser] = false). */
+    fun stopRun(byUser: Boolean) {
+        replayer?.stop(byUser)
+    }
+
+    /** Skryje kartu (a s ňou príznak „obrazovka nezhasne“). */
+    fun hideOverlay() {
+        overlay?.hide()
+    }
+
+    /** Čas (uptime ms) posledného dotyku karty používateľom; 0 = žiadny. */
+    fun overlayTouchedAt(): Long = overlay?.touchedAt ?: 0L
 
     // ------------------------------------------------------------------
     // Výpis stromu obrazovky (ladenie)

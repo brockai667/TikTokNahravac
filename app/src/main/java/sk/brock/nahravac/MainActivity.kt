@@ -3,6 +3,7 @@ package sk.brock.nahravac
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -15,9 +16,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputType
 import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -38,7 +45,6 @@ class MainActivity : Activity() {
     private companion object {
         const val REQ_NOTIFICATIONS = 1
         const val REQ_STORAGE = 2
-        const val EPISODES_PER_CHANNEL = 3
     }
 
     private lateinit var container: LinearLayout
@@ -49,6 +55,10 @@ class MainActivity : Activity() {
     private lateinit var btnRunAll: Button
     private lateinit var tvLastDownload: TextView
     private lateinit var btnOpenGallery: Button
+    private lateinit var swNight: Switch
+    private lateinit var btnNightTime: Button
+    private lateinit var btnPin: Button
+    private lateinit var tvNightResult: TextView
 
     private var channels: List<Channel> = emptyList()
     private var channelsError: String? = null
@@ -100,6 +110,14 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnDiag).setOnClickListener { shareDiagnostics() }
         btnRunAll.setOnClickListener { onRunAllClicked() }
 
+        swNight = findViewById(R.id.swNight)
+        btnNightTime = findViewById(R.id.btnNightTime)
+        btnPin = findViewById(R.id.btnPin)
+        tvNightResult = findViewById(R.id.tvNightResult)
+        btnNightTime.setOnClickListener { pickNightTime() }
+        btnPin.setOnClickListener { showPinDialog() }
+        findViewById<Button>(R.id.btnTestUnlock).setOnClickListener { confirmTestUnlock() }
+
         // Skrytá ladiaca funkcia: dlhé podržanie hlavičky = výpis stromu obrazovky TikToku, stavu služby = zdieľať výpis.
         tvTikTok.setOnLongClickListener {
             requestDump()
@@ -111,6 +129,9 @@ class MainActivity : Activity() {
         }
 
         askNotificationPermission()
+        // Po vynútenom zastavení appky systém budíky zmaže; hlasitosť po spadnutom nočnom behu sa vráti.
+        NightRun.restoreVolumeIfPending(this)
+        NightRun.schedule(this)
         try {
             channels = Repo.loadChannels(this)
         } catch (e: Exception) {
@@ -122,6 +143,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updateHeader()
+        updateNight()
         render() // stav sa mohol zmeniť, kým appka bola na pozadí
     }
 
@@ -204,17 +226,10 @@ class MainActivity : Activity() {
     }
 
     /** Pre každý kanál (v poradí z channels.json) najnovší diel, ktorý ešte nie je označený ako hotový. */
-    private fun newestNotDone(): List<Episode> {
-        val items = ArrayList<Episode>()
-        for (ch in channels) {
-            val st = states[ch.name]
-            if (st is ChannelState.Ok) {
-                val newest = st.episodes.firstOrNull() ?: continue
-                if (!Store.isDone(this, newest.key)) items.add(newest)
-            }
-        }
-        return items
-    }
+    private fun newestNotDone(): List<Episode> = Feeds.newestNotDone(this, channels) { loadedEpisodes(it) }
+
+    /** Načítané diely kanála; null = načítava sa alebo chyba. */
+    private fun loadedEpisodes(ch: Channel): List<Episode>? = (states[ch.name] as? ChannelState.Ok)?.episodes
 
     /**
      * Jediné tlačidlo: skontroluje službu dostupnosti a TikTok, obnoví zoznamy všetkých kanálov a potom
@@ -283,6 +298,203 @@ class MainActivity : Activity() {
         }
     }
 
+
+    // ------------------------------------------------------------------
+    // Nočné nahrávanie
+    // ------------------------------------------------------------------
+
+    /** Prepínač, čas, PIN a výsledok poslednej noci. */
+    private fun updateNight() {
+        swNight.setOnCheckedChangeListener(null)
+        swNight.isChecked = Store.isNightOn(this)
+        swNight.setOnCheckedChangeListener { _, on -> onNightSwitch(on) }
+        btnNightTime.text = getString(R.string.night_time, hhmm(Store.nightMinutes(this)))
+        btnPin.setText(if (PinStore.has(this)) R.string.pin_change else R.string.pin_enter)
+
+        val lines = ArrayList<String>()
+        if (Store.isNightPinBad(this)) lines.add(getString(R.string.night_pin_bad))
+        if (Store.isNightOn(this)) {
+            val at = NightRun.nextTrigger(Store.nightMinutes(this))
+            lines.add(getString(R.string.night_next, SimpleDateFormat("d.M. HH:mm", Locale.ROOT).format(Date(at))))
+            if (!NightRun.canExact(this)) lines.add(getString(R.string.night_inexact))
+        } else {
+            lines.add(getString(R.string.night_off))
+        }
+        val result = Store.nightResult(this)
+        if (result != null) {
+            val at = Store.nightResultAt(this)
+            val whenText = if (at > 0) SimpleDateFormat("d.M. HH:mm", Locale.ROOT).format(Date(at)) else "?"
+            lines.add(getString(R.string.night_last, whenText, result))
+        }
+        tvNightResult.text = lines.joinToString("\n")
+    }
+
+    private fun hhmm(minutes: Int): String = String.format(Locale.ROOT, "%d:%02d", minutes / 60, minutes % 60)
+
+    private fun onNightSwitch(on: Boolean) {
+        if (on && Unlock.keyguard(this).isDeviceSecure && (!PinStore.has(this) || Store.isNightPinBad(this))) {
+            // Bez PINu by sa zamknutý telefón neodomkol: najprv PIN, zapne sa po uložení.
+            showPinDialog(enableAfter = true)
+            updateNight()
+            return
+        }
+        Store.setNightOn(this, on)
+        NightRun.schedule(this)
+        if (on) {
+            askNotificationPermission()
+            if (Macro.load(this).isEmpty()) toast(getString(R.string.toast_night_need_macro), long = true)
+            else toast(getString(R.string.toast_night_on, hhmm(Store.nightMinutes(this))), long = true)
+            if (!NightRun.canExact(this) && Build.VERSION.SDK_INT >= 31) {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))
+                    )
+                } catch (e: Exception) {
+                    // nastavenie nie je dostupné, ostane nepresný budík
+                }
+            }
+        }
+        updateNight()
+    }
+
+    private fun pickNightTime() {
+        val m = Store.nightMinutes(this)
+        TimePickerDialog(this, { _, h, min ->
+            Store.setNightMinutes(this, h * 60 + min)
+            NightRun.schedule(this)
+            updateNight()
+        }, m / 60, m % 60, true).show()
+    }
+
+    /**
+     * Zadanie PINu: dvakrát, skryté znaky, bez návrhov a automatického vypĺňania, okno chránené pred snímkou obrazovky.
+     * PIN sa nikde nezobrazuje ani neloguje; po uložení sa polia vymažú.
+     */
+    private fun showPinDialog(enableAfter: Boolean = false) {
+        val d = resources.displayMetrics.density
+        val pad = (20 * d).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (8 * d).toInt(), pad, 0)
+            if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        val info = TextView(this).apply {
+            setText(R.string.pin_info)
+            setPadding(0, 0, 0, (8 * d).toInt())
+        }
+        val letters = CheckBox(this).apply { setText(R.string.pin_letters) }
+        val pin1 = pinField(R.string.pin_hint1, letters = false)
+        val pin2 = pinField(R.string.pin_hint2, letters = false)
+        letters.setOnCheckedChangeListener { _, on ->
+            val type = pinInputType(on)
+            pin1.inputType = type
+            pin2.inputType = type
+        }
+        box.addView(info)
+        box.addView(pin1)
+        box.addView(pin2)
+        box.addView(letters)
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle(R.string.pin_title)
+            .setView(box)
+            .setPositiveButton(R.string.pin_save, null) // obsluha nižšie, aby sa dialóg pri chybe nezavrel
+            .setNegativeButton(R.string.btn_cancel) { _, _ -> wipeField(pin1); wipeField(pin2) }
+        if (PinStore.has(this)) {
+            builder.setNeutralButton(R.string.pin_clear) { _, _ ->
+                wipeField(pin1)
+                wipeField(pin2)
+                PinStore.clear(this)
+                Store.setNightOn(this, false)
+                NightRun.cancel(this)
+                toast(getString(R.string.toast_pin_cleared))
+                updateNight()
+            }
+        }
+        val dialog = builder.create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener { wipeField(pin1); wipeField(pin2) }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val a = fieldChars(pin1)
+            val b = fieldChars(pin2)
+            try {
+                when {
+                    a.size < 4 -> toast(getString(R.string.toast_pin_short))
+                    !a.contentEquals(b) -> toast(getString(R.string.toast_pin_mismatch))
+                    else -> {
+                        try {
+                            PinStore.save(this, a)
+                            Store.setNightPinBad(this, false)
+                            toast(getString(R.string.toast_pin_saved))
+                            dialog.dismiss()
+                            if (enableAfter) onNightSwitch(true) else if (Store.isNightOn(this)) NightRun.schedule(this)
+                        } catch (e: Exception) {
+                            // Len typ chyby, nikdy obsah (PIN).
+                            toast(getString(R.string.toast_pin_failed, e.javaClass.simpleName), long = true)
+                        }
+                    }
+                }
+            } finally {
+                PinStore.wipe(a)
+                PinStore.wipe(b)
+            }
+            updateNight()
+        }
+    }
+
+    private fun pinInputType(letters: Boolean): Int =
+        if (letters) {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        } else {
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+
+    private fun pinField(hint: Int, letters: Boolean): EditText = EditText(this).apply {
+        setHint(hint)
+        inputType = pinInputType(letters)
+        imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        isSaveEnabled = false // PIN sa neukladá do stavu aktivity
+        if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    }
+
+    /** Znaky z poľa bez vytvorenia String-u (volajúci ich po použití vymaže). */
+    private fun fieldChars(field: EditText): CharArray {
+        val t = field.text ?: return CharArray(0)
+        val out = CharArray(t.length)
+        t.getChars(0, t.length, out, 0)
+        return out
+    }
+
+    private fun wipeField(field: EditText) {
+        try {
+            field.text?.clear()
+        } catch (e: Exception) {
+        }
+    }
+
+    /** „Vyskúšať odomknutie“: o 20 s rozsvieti a odomkne (jeden pokus), plocha, zamknutie; výsledok v notifikácii. */
+    private fun confirmTestUnlock() {
+        if (TikTokAccessibilityService.instance == null) {
+            toast(getString(R.string.toast_a11y_not_enabled), long = true)
+            openAccessibilitySettings()
+            return
+        }
+        if (Unlock.keyguard(this).isDeviceSecure && !PinStore.has(this)) {
+            showPinDialog()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.test_title)
+            .setMessage(R.string.test_text)
+            .setPositiveButton(R.string.test_start) { _, _ ->
+                askNotificationPermission()
+                toast(getString(if (NightRun.testUnlock(this)) R.string.toast_test_started else R.string.toast_night_busy), long = true)
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
     // ------------------------------------------------------------------
     // Načítanie a vykreslenie
     // ------------------------------------------------------------------
@@ -301,7 +513,7 @@ class MainActivity : Activity() {
         supported.forEach { ch ->
             executor.execute {
                 val state: ChannelState = try {
-                    ChannelState.Ok(Repo.fetchEpisodes(ch, EPISODES_PER_CHANNEL))
+                    ChannelState.Ok(Feeds.fetch(ch))
                 } catch (e: Exception) {
                     ChannelState.Error(e.message ?: e.javaClass.simpleName)
                 }
@@ -375,6 +587,16 @@ class MainActivity : Activity() {
         }
         val errors = supported.filter { states[it.name] is ChannelState.Error }
         if (errors.isNotEmpty()) text += "\n" + getString(R.string.summary_errors, errors.joinToString(", ") { it.name })
+        // Tiché fabriky (nový diel neprišiel > 3 dni) nie sú chyba nahrávania - appka nemá čo nahrať.
+        val loaded = supported.mapNotNull { ch -> loadedEpisodes(ch)?.let { ch to it } }
+        if (loaded.isNotEmpty()) {
+            val silent = loaded.filter { Feeds.isSilent(it.second) }
+            val fresh = loaded.size - silent.size
+            text += "\n" + getString(
+                R.string.summary_factories, fresh, Feeds.zZo(loaded.size), loaded.size, channelsWord(loaded.size),
+            )
+            if (silent.isNotEmpty()) text += "\n" + getString(R.string.summary_silent, Feeds.silentText(silent))
+        }
         tvSummary.text = text
         if (!runAllBusy) btnRunAll.text = runAllText(pending.size)
     }
@@ -388,6 +610,9 @@ class MainActivity : Activity() {
         }
         return getString(R.string.btn_run_n, n, word)
     }
+
+    /** „1 kanála“ / „2 kanálov“ (genitív po „z/zo“). */
+    private fun channelsWord(n: Int): String = if (n == 1) "kanála" else "kanálov"
 
     private fun textLine(text: String): TextView = TextView(this).apply {
         this.text = text
@@ -416,7 +641,14 @@ class MainActivity : Activity() {
         when (val st = states[ch.name]) {
             null, ChannelState.Loading -> box.addView(textLine(getString(R.string.loading)))
             is ChannelState.Error -> box.addView(textLine(getString(R.string.load_error, st.message)))
-            is ChannelState.Ok ->
+            is ChannelState.Ok -> {
+                if (Feeds.isSilent(st.episodes)) {
+                    val day = Feeds.newestDay(st.episodes)
+                    v.findViewById<TextView>(R.id.tvSilent).apply {
+                        text = if (day != null) getString(R.string.channel_silent, day) else getString(R.string.channel_silent_none)
+                        visibility = View.VISIBLE
+                    }
+                }
                 if (st.episodes.isEmpty()) {
                     box.addView(textLine(getString(R.string.no_episodes)))
                 } else {
@@ -438,6 +670,7 @@ class MainActivity : Activity() {
                         more.setText(if (nowOpen) R.string.btn_less else R.string.btn_more)
                     }
                 }
+            }
         }
         return v
     }

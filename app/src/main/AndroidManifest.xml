@@ -3,6 +3,17 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Nočné nahrávanie: presný budík (Android 12-12L SCHEDULE_EXACT_ALARM, 13+ USE_EXACT_ALARM), naplánovanie po
+         štarte telefónu, rozsvietenie obrazovky a čakanie na sieť. -->
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Len pre Android 8-9; od Androidu 10 appka zapisuje do galerie cez MediaStore bez povolenia. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -31,6 +42,32 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Záloha rozsvietenia obrazovky pri nočnom behu (nič neukazuje, hneď sa zavrie). -->
+        <activity
+            android:name=".WakeActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Budík nočného behu: spúšťa ho len PendingIntent appky. -->
+        <receiver
+            android:name=".NightAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Systémové udalosti (posiela ich systém, preto netreba exported="true"); akcia sa v kóde overuje. -->
+        <receiver
+            android:name=".NightBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".TikTokAccessibilityService"

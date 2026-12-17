@@ -25,6 +25,17 @@
         android:textSize="12sp"
         android:visibility="gone" />
 
+    <!-- Fabrika mlčí (najnovší diel je starší než 3 dni) - nie je to chyba nahrávania -->
+    <TextView
+        android:id="@+id/tvSilent"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:textColor="@color/chip_pending_text"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <!-- Sem sa kódom vkladajú diely (item_episode) alebo stavový riadok -->
     <LinearLayout
         android:id="@+id/episodes"
