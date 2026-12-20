@@ -2362,7 +2362,8 @@ class Replayer(
         phoneClicked = true
         tap(upload)
         val start = SystemClock.uptimeMillis()
-        while (!stopped && SystemClock.uptimeMillis() - start < 30_000L) {
+        var shot = false
+        while (!stopped && SystemClock.uptimeMillis() - start < 90_000L) {
             sleepStoppable(1_000)
             val now = appNodes(YT)
             if (now.isNotEmpty() && has(now, "Add details") == null) {
@@ -2370,8 +2371,10 @@ class Replayer(
                 sleepStoppable(20_000)
                 return SubmitResult(true, "nahrané")
             }
+            if (!shot && SystemClock.uptimeMillis() - start > 12_000L) { shot = true; logScreen("yt po Upload", YT) }
         }
-        return pfail(if (stopped) "zastavené po kliknutí na Upload (výsledok neznámy)" else "Add details nezmizlo do 30 s po Upload", clicked = true)
+        logScreen("yt po Upload 90 s", YT)
+        return pfail(if (stopped) "zastavené po kliknutí na Upload (výsledok neznámy)" else "Add details nezmizlo do 90 s po Upload", clicked = true)
     }
 
     // ---- Instagram ----
