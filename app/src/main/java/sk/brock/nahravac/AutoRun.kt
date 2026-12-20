@@ -192,8 +192,11 @@ object AutoRun {
      * Rozsvieti zhasnutú obrazovku a drží ju, kým beží nahrávanie (mobil mimo nabíjačky zhasne po dvoch minútach).
      * Nič neodomyká: ak sa ukáže zámok, vráti false. Volať mimo hlavného vlákna.
      */
+    @Volatile
+    private var wakeLock: PowerManager.WakeLock? = null
+
     @Suppress("DEPRECATION")
-    private fun wakeScreen(app: Context): Boolean {
+    private fun acquireWake(app: Context): PowerManager.WakeLock {
         val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
         val lock = pm.newWakeLock(
             PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
@@ -201,6 +204,52 @@ object AutoRun {
         )
         lock.setReferenceCounted(false)
         lock.acquire(WAKE_MAX_MS)
+        return lock
+    }
+
+    /**
+     * Počas behu: keď obrazovka medzitým zhasla (mobil mimo nabíjačky), rozsvieti ju znova. Nič neodomyká.
+     * True = obrazovka svieti a nie je zamknutá. Volať mimo hlavného vlákna.
+     */
+    fun ensureScreenOn(context: Context): Boolean {
+        val app = context.applicationContext
+        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isInteractive) return !keyguard(app).isKeyguardLocked
+        val old = wakeLock
+        val lock = acquireWake(app)
+        wakeLock = lock
+        try {
+            if (old != null && old.isHeld) old.release()
+        } catch (e: Exception) {
+        }
+        var waited = 0
+        while (!pm.isInteractive && waited < 5_000) {
+            Thread.sleep(250)
+            waited += 250
+        }
+        Thread.sleep(1_500)
+        val ok = pm.isInteractive && !keyguard(app).isKeyguardLocked
+        Log.i(TAG, if (ok) "auto: obrazovka znova rozsvietena" else "auto: obrazovka sa znova nerozsvietila")
+        watchWake(lock)
+        return ok
+    }
+
+    /** Pustí zámok obrazovky, až keď beh naozaj skončil (tri kontroly po sebe bez behu). */
+    private fun watchWake(lock: PowerManager.WakeLock) {
+        Thread {
+            Thread.sleep(15_000)
+            var idle = 0
+            while (lock.isHeld && idle < 3) {
+                idle = if (TikTokAccessibilityService.instance?.isBusy() == true) 0 else idle + 1
+                Thread.sleep(5_000)
+            }
+            if (lock.isHeld) lock.release()
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun wakeScreen(app: Context): Boolean {
+        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val lock = acquireWake(app)
         var waited = 0
         while (!pm.isInteractive && waited < 5_000) {
             Thread.sleep(250)
@@ -212,11 +261,8 @@ object AutoRun {
             return false
         }
         if (waited > 0) Log.i(TAG, "auto: obrazovka rozsvietena")
-        Thread {
-            Thread.sleep(15_000)
-            while (lock.isHeld && TikTokAccessibilityService.instance?.isBusy() == true) Thread.sleep(5_000)
-            if (lock.isHeld) lock.release()
-        }.apply { isDaemon = true }.start()
+        wakeLock = lock
+        watchWake(lock)
         return true
     }
 }

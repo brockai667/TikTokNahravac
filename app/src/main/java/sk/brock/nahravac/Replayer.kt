@@ -2021,6 +2021,8 @@ class Replayer(
     }
 
     private fun launchApp(pkg: String): Boolean {
+        // Mimo nabíjačky obrazovka počas behu zhasne; bez nej appky nevidno (20. 12.: „karta You sa nenašla").
+        if (!AutoRun.ensureScreenOn(service)) plog("obrazovka nesvieti alebo je zamknutá")
         val i = service.packageManager.getLaunchIntentForPackage(pkg) ?: return false
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         return try {
@@ -2231,7 +2233,17 @@ class Replayer(
             val row = pollScrolling(YT) { has(it, "Select audience") }
                 ?: return bail("riadok Audience sa nenašiel")
             tap(row)
-            val no = pollApp(YT, 10_000L) { has(it, "not Made for Kids") } ?: return bail("voľba Not Made for Kids sa nenašla")
+            // Okno Audience sa niekedy otvorí neskoro alebo ťuk nezaberie (Spyro klipy 17.–20. 12.): ťukni ešte raz a počkaj dlhšie.
+            var no = pollApp(YT, 12_000L) { has(it, "not Made for Kids") }
+            if (no == null) {
+                logScreen("yt Audience 1", YT)
+                has(appNodes(YT), "Select audience")?.let { tap(it) }
+                no = pollApp(YT, 25_000L) { has(it, "not Made for Kids") }
+            }
+            if (no == null) {
+                logScreen("yt Audience 2", YT)
+                return bail("voľba Not Made for Kids sa nenašla")
+            }
             tap(no)
             sleepStoppable(800)
             val upNode = pollApp(YT, 3_000L) { exact(it, "Navigate up") }
