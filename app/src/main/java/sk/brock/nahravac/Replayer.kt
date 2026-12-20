@@ -141,6 +141,27 @@ class Replayer(
 
         /** Meno účtu v hlavičke vlastného profilu (stred hornej lišty), ak sa nenájde ako text. */
         private const val HEADER_Y = 0.064f
+
+        /** Ručný beh: po poslednom kanáli najviac takto dlho čakať, kým TikTok video odošle, potom ho zavrieť. */
+        private const val CLOSE_WAIT_MS = 3 * 60_000L
+
+        /** Okno povolení (Allow / Don't allow): ako často ho počas behu hľadať. */
+        private const val DENY_CHECK_MS = 1_000L
+
+        /** ID tlačidiel zamietnutia v systémovom okne povolení (com.android/google.android.permissioncontroller). */
+        private val DENY_IDS = listOf(
+            "permission_deny_button", "permission_deny_and_dont_ask_again_button", "permission_deny_dont_ask_again_button",
+        )
+
+        /** Texty zamietnutia (malými písmenami, apostrof rovný), v poradí priority; „not now“ len ako posledná možnosť. */
+        private val DENY_LABELS = listOf("don't allow", "dont allow", "do not allow", "deny", "nepovoliť", "nepovoľovať", "zamietnuť", "not now")
+
+        /** Tlačidlo povolenia (malými písmenami): presne tieto texty, alebo začiatok textu z [ALLOW_PREFIXES]. */
+        private val ALLOW_LABELS = listOf("allow", "povoliť", "ok, allow")
+        private val ALLOW_PREFIXES = listOf(
+            "allow while", "allow only", "allow all", "allow access", "allow limited",
+            "povoliť len", "povoliť iba", "povoliť všetk", "povoliť prístup", "povoliť obmedzen",
+        )
     }
 
     @Volatile
@@ -160,6 +181,16 @@ class Replayer(
 
     /** Dôvod predčasného konca bez obsluhy (napr. postup nie je naučený), inak null. Len na pracovnom vlákne. */
     private var abortReason: String? = null
+
+    /** Beží fronta nahrávania: okná povolení sa zamietajú ([denyPermissionDialog]). Len na pracovnom vlákne. */
+    private var denyActive = false
+    private var denying = false
+    private var lastDenyCheckAt = 0L
+    /** Kanál, ktorý sa práve nahráva (do diagnostiky zamietnutého okna), a už zapísané okná v tomto behu. */
+    private var currentChannel: String? = null
+    private val deniedSeen = HashSet<String>()
+    /** V tomto behu sa spustil TikTok (len vtedy ho ručný beh na konci zavrie). */
+    private var launchedTikTok = false
 
     private val decisions = LinkedBlockingQueue<Decision>()
     private val main = Handler(Looper.getMainLooper())
@@ -189,6 +220,9 @@ class Replayer(
     fun runAll(items: List<Item>, unattendedRun: Boolean = false, onFinish: ((Report) -> Unit)? = null): Boolean {
         if (items.isEmpty()) return false
         return startThread(unattendedRun) {
+            denyActive = true
+            deniedSeen.clear()
+            launchedTikTok = false
             val report = try {
                 runQueue(items)
             } catch (e: Exception) {
@@ -198,6 +232,9 @@ class Replayer(
                 overlay.show(why)
                 overlay.hideAfter(30_000)
                 Report(items.size, 0, items.map { it.episode.channel.name }.distinct(), emptyList(), userStopped, why)
+            } finally {
+                denyActive = false
+                currentChannel = null
             }
             try {
                 onFinish?.invoke(report)
@@ -295,9 +332,15 @@ class Replayer(
                 sleepStoppable(2_000)
             }
         }
+        val head = if (stopped) "Zastavené" else "Hotovo"
+        if (!unattended && !stopped && launchedTikTok) {
+            // Ručný beh: TikTok (ani naša appka) nesmie ostať otvorený. Nočný beh ho zavrie sám pred zamknutím.
+            overlay.show("Čakám, kým TikTok odošle video, potom ho zavriem…", stopButton())
+            val closed = (service as? TikTokAccessibilityService)?.closeTikTok(CLOSE_WAIT_MS) { stopped }
+            if (closed != null) runLog.add("zavretie TikToku: $closed")
+        }
         val names = failed.map { it.episode.channel.name }.distinct()
         val unsureNames = unsure.map { it.episode.channel.name }.distinct()
-        val head = if (stopped) "Zastavené" else "Hotovo"
         val tail = (abortReason?.let { "\n$it" } ?: "") +
             (if (names.isEmpty()) "" else "\nNepodarilo sa: ${names.joinToString()} (diagnostika uložená)") +
             (if (unsureNames.isEmpty()) "" else "\nNeoverené, pozri profil: ${unsureNames.joinToString()}")
@@ -313,6 +356,7 @@ class Replayer(
     /** Jeden kanál: stiahnutie a najviac [EPISODE_ATTEMPTS] pokusov, každý od spustenia TikToku. */
     private fun runItem(item: Item): Outcome {
         val ep = item.episode
+        currentChannel = ep.channel.name
         val steps = Macro.load(service)
         if (steps.isEmpty()) {
             if (unattended) {
@@ -558,6 +602,7 @@ class Replayer(
             if (stopped || tries++ >= 3) return false
             sleepStoppable(3_000)
         }
+        launchedTikTok = true
         sleepStoppable(START_WAIT_MS)
         return !stopped
     }
@@ -675,6 +720,7 @@ class Replayer(
         for ((i, step) in steps.withIndex()) {
             if (stopped) return Outcome.STOPPED
             val n = i + 1
+            denyPermissionDialog()
             showProgress(name, n, total)
             sleepStoppable(minOf(step.gapMs, MAX_GAP_MS))
             if (stopped) return Outcome.STOPPED
@@ -1053,6 +1099,86 @@ class Replayer(
         return click(node)
     }
 
+    /**
+     * Okno „Allow / Don't allow“ (TikTok alebo systémové povolenie) počas behu fronty: ťukne na zamietnutie
+     * („Don't allow“, Deny, Nepovoliť…, inak „Not now“) a beh pokračuje. Hľadá len v oknách TikToku a systémových
+     * povolení, len keď je v tom istom okne aj tlačidlo povolenia, nikdy na zamknutej obrazovke. Zapíše balík a nadpis
+     * okna do priebehu a raz za beh aj do diagnostiky. Najviac raz za [DENY_CHECK_MS]. True = ťuklo sa.
+     */
+    private fun denyPermissionDialog(): Boolean {
+        if (!denyActive || denying || stopped) return false
+        val now = SystemClock.uptimeMillis()
+        if (now - lastDenyCheckAt < DENY_CHECK_MS) return false
+        lastDenyCheckAt = now
+        denying = true
+        try {
+            if (Unlock.isLocked(service)) return false
+            val windows = try {
+                service.windows
+            } catch (e: Exception) {
+                emptyList()
+            }
+            for (w in windows) {
+                val root = try {
+                    w.root
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                val pkg = root.packageName?.toString() ?: continue
+                if (pkg !in TikTokShare.PACKAGES && !pkg.contains("permissioncontroller") && pkg != "com.android.packageinstaller") continue
+                val nodes = Nodes.collect(listOf(root)).filter { it.isVisibleToUser }
+                if (nodes.none { isAllowButton(it) }) continue
+                val deny = findDeny(nodes) ?: continue
+                val label = Nodes.label(deny) ?: ""
+                val title = dialogTitle(nodes)
+                if (!click(deny)) continue
+                val entry = "okno povolení: ťuk na „$label“ · $pkg · „$title“"
+                runLog.add(entry)
+                if (deniedSeen.add("$pkg|$title")) {
+                    Diag.save(service, "Zamietnuté okno povolení: $title", currentChannel, null, 0, log = listOf(entry))
+                }
+                lastDenyCheckAt = SystemClock.uptimeMillis()
+                return true
+            }
+        } catch (e: Exception) {
+            // zamietnutie okna je len pomoc
+        } finally {
+            denying = false
+        }
+        return false
+    }
+
+    private fun norm(s: String): String =
+        s.trim().lowercase(Locale.ROOT).replace('\u2019', '\'').replace('\u2018', '\'')
+
+    /** Tlačidlo povolenia: ID permission_allow…, presný text z [ALLOW_LABELS] alebo začiatok z [ALLOW_PREFIXES]. */
+    private fun isAllowButton(n: AccessibilityNodeInfo): Boolean {
+        if (n.viewIdResourceName?.contains("permission_allow") == true) return true
+        return listOfNotNull(Nodes.ownText(n), Nodes.ownDesc(n)).any { l ->
+            val t = norm(l)
+            t in ALLOW_LABELS || ALLOW_PREFIXES.any { t.startsWith(it) }
+        }
+    }
+
+    /** Tlačidlo zamietnutia: najprv podľa ID systémového okna, potom podľa textu v poradí [DENY_LABELS]. */
+    private fun findDeny(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        nodes.firstOrNull { n -> val id = n.viewIdResourceName ?: ""; DENY_IDS.any { id.endsWith(":id/$it") } }?.let { return it }
+        for (want in DENY_LABELS) {
+            nodes.firstOrNull { n -> listOfNotNull(Nodes.ownText(n), Nodes.ownDesc(n)).any { norm(it) == want } }?.let { return it }
+        }
+        return null
+    }
+
+    /** Nadpis okna: text permission_message, inak prvý dlhší text, ktorý nie je tlačidlo (najviac 100 znakov). */
+    private fun dialogTitle(nodes: List<AccessibilityNodeInfo>): String {
+        val msg = nodes.firstOrNull { it.viewIdResourceName?.endsWith(":id/permission_message") == true }?.let { Nodes.ownText(it) }
+        val text = msg ?: nodes.mapNotNull { Nodes.ownText(it) }.firstOrNull { t ->
+            val l = norm(t)
+            t.length >= 8 && l !in DENY_LABELS && l !in ALLOW_LABELS && ALLOW_PREFIXES.none { l.startsWith(it) }
+        } ?: ""
+        return text.replace('\n', ' ').take(100)
+    }
+
     /** Je v niektorom editovateľnom poli TikToku začiatok (25 znakov) popisu? Prázdny popis = vždy true. */
     private fun captionOnScreen(caption: String): Boolean {
         val prefix = caption.trim().take(25)
@@ -1207,6 +1333,7 @@ class Replayer(
     private fun sleepStoppable(ms: Long) {
         var left = ms
         while (left > 0 && !stopped) {
+            denyPermissionDialog()
             val slice = minOf(left, 100L)
             try {
                 Thread.sleep(slice)

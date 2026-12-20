@@ -1,15 +1,19 @@
 package sk.brock.nahravac
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -45,6 +49,19 @@ class TikTokAccessibilityService : AccessibilityService() {
         private const val MAX_NODES = 5_000
         private const val MAX_DEPTH = 60
         private const val NOTIF_CHANNEL = "kalibracia"
+
+        /** Tlačidlo „Zavrieť všetko“ v zozname posledných aplikácií (Samsung One UI a iné launchery). */
+        private val CLOSE_ALL = listOf(
+            "Close all", "Zavrieť všetko", "Zavrieť všetky", "Zatvoriť všetko", "Zatvoriť všetky",
+            "Clear all", "Vymazať všetko", "Zrušiť všetko",
+        )
+
+        /** Priebeh odosielania v TikToku: samostatný text „45 %“ alebo krátky text s týmito slovami (malými písmenami). */
+        private val UPLOAD_PERCENT = Regex("^\\d{1,3}\\s?%$")
+        private val UPLOAD_WORDS = listOf("posting", "uploading", "uverejňuje", "nahráva sa", "odosiela")
+
+        /** TikTok musí byť takto dlho bez priebehu odosielania, kým sa zavrie. */
+        private const val UPLOAD_IDLE_MS = 8_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -131,6 +148,153 @@ class TikTokAccessibilityService : AccessibilityService() {
 
     /** Čas (uptime ms) posledného dotyku karty používateľom; 0 = žiadny. */
     fun overlayTouchedAt(): Long = overlay?.touchedAt ?: 0L
+
+    // ------------------------------------------------------------------
+    // Zavretie TikToku po nahrávaní
+    // ------------------------------------------------------------------
+
+    /**
+     * Po nahrávaní zavrie TikTok, aby neostal otvorený (a ani naša appka v popredí). Služba dostupnosti nevie appku
+     * vynútene zastaviť, preto: najprv počká (najviac [waitUploadMs]), kým TikTok nič neodosiela - ak stále odosiela,
+     * len prejde na plochu (video sa nesmie prerušiť); inak plocha → zoznam posledných aplikácií → „Zavrieť všetko“
+     * (keď sa tlačidlo nenájde, len plocha) → plocha → killBackgroundProcesses pre balíky TikToku.
+     * Volať mimo hlavného vlákna; nikdy nehádže. [cancelled] = Stop (nič sa nezavrie, vráti null).
+     * Vráti krátky popis, čo sa urobilo (do priebehu a diagnostiky).
+     */
+    fun closeTikTok(waitUploadMs: Long, cancelled: () -> Boolean = { false }): String? {
+        val log = ArrayList<String>()
+        try {
+            val idle = waitUploadIdle(waitUploadMs, cancelled) ?: return null
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            Thread.sleep(800)
+            if (!idle) return "TikTok ešte odosiela – len plocha, nezatvorený"
+            if (Unlock.isLocked(this)) {
+                log.add("obrazovka zamknutá – len plocha")
+            } else if (performGlobalAction(GLOBAL_ACTION_RECENTS)) {
+                Thread.sleep(1_200)
+                val button = findCloseAll(3_000L)
+                if (button != null && tapNode(button)) {
+                    log.add("posledné aplikácie: „${Nodes.label(button) ?: ""}“")
+                    Thread.sleep(1_000)
+                } else {
+                    log.add("„Zavrieť všetko“ sa nenašlo – len plocha")
+                }
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                Thread.sleep(500)
+            } else {
+                log.add("zoznam posledných aplikácií sa neotvoril")
+            }
+            log.add("killBackgroundProcesses: ${killTikTok()}")
+        } catch (e: Exception) {
+            try {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            } catch (e2: Exception) {
+            }
+            log.add("chyba ${e.javaClass.simpleName}")
+        }
+        return log.joinToString(" · ")
+    }
+
+    /** Odosiela TikTok práve video? (priebeh „45 %“ / Posting… v jeho oknách) */
+    private fun tiktokUploading(): Boolean = try {
+        Nodes.collect(Nodes.tiktokRoots(this)).any { n ->
+            n.isVisibleToUser && listOfNotNull(Nodes.ownText(n), Nodes.ownDesc(n)).any { l ->
+                UPLOAD_PERCENT.matches(l) || (l.length <= 40 && UPLOAD_WORDS.any { l.lowercase(Locale.ROOT).contains(it) })
+            }
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Čaká, kým TikTok [UPLOAD_IDLE_MS] nič neodosiela: true = pokoj, false = po [maxMs] stále odosiela, null = Stop. */
+    private fun waitUploadIdle(maxMs: Long, cancelled: () -> Boolean): Boolean? {
+        val start = SystemClock.uptimeMillis()
+        var idleSince = start
+        while (true) {
+            if (cancelled()) return null
+            val now = SystemClock.uptimeMillis()
+            if (tiktokUploading()) idleSince = now
+            if (now - idleSince >= UPLOAD_IDLE_MS) return true
+            if (now - start >= maxMs) return false
+            Thread.sleep(500)
+        }
+    }
+
+    /** Tlačidlo „Zavrieť všetko“ v otvorenom zozname posledných aplikácií (nie v TikToku ani v našej appke). */
+    private fun findCloseAll(timeoutMs: Long): AccessibilityNodeInfo? {
+        val end = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            val roots = try {
+                windows.mapNotNull { w ->
+                    try {
+                        w.root
+                    } catch (e: Exception) {
+                        null
+                    }
+                }.filter { r ->
+                    val pkg = r.packageName?.toString()
+                    pkg != null && pkg !in TIKTOK_PACKAGES && pkg != packageName
+                }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            val node = try {
+                Nodes.collect(roots).firstOrNull { n ->
+                    n.isVisibleToUser &&
+                        listOfNotNull(Nodes.ownText(n), Nodes.ownDesc(n)).any { l -> CLOSE_ALL.any { it.equals(l, ignoreCase = true) } }
+                }
+            } catch (e: Exception) {
+                null
+            }
+            if (node != null) return node
+            if (SystemClock.uptimeMillis() >= end) return null
+            Thread.sleep(300)
+        }
+    }
+
+    /** ACTION_CLICK na klikateľný uzol (alebo predka); inak ťuk gestom do stredu. */
+    private fun tapNode(node: AccessibilityNodeInfo): Boolean {
+        val target = Nodes.clickableAncestor(node)
+        val clicked = target != null && try {
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } catch (e: Exception) {
+            false
+        }
+        if (clicked) return true
+        val r = Nodes.bounds(node)
+        if (r.isEmpty) return false
+        val gesture = try {
+            GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }, 0, Recorder.TAP_MS))
+                .build()
+        } catch (e: Exception) {
+            return false
+        }
+        handler.post {
+            try {
+                dispatchGesture(gesture, null, null)
+            } catch (e: Exception) {
+            }
+        }
+        return true
+    }
+
+    /**
+     * killBackgroundProcesses pre nainštalované balíky TikToku (TikTok je už na pozadí). Pozor: od Androidu 14 pri
+     * targetSdk 34 systém takto zabije len procesy vlastnej appky - vtedy zaberie len „Zavrieť všetko“.
+     */
+    private fun killTikTok(): Int {
+        val am = getSystemService(ActivityManager::class.java) ?: return 0
+        var n = 0
+        for (pkg in TIKTOK_PACKAGES) {
+            try {
+                am.killBackgroundProcesses(pkg)
+                n++
+            } catch (e: Exception) {
+            }
+        }
+        return n
+    }
 
     // ------------------------------------------------------------------
     // Výpis stromu obrazovky (ladenie)

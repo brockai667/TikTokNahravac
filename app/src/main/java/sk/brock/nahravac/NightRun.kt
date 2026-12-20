@@ -47,6 +47,9 @@ object NightRun {
     /** Po poslednom uverejnení ostane TikTok ešte takto dlho v popredí, kým sa video odošle. */
     private const val AFTER_LAST_POST_MS = 90_000L
 
+    /** Pred zavretím TikToku najviac takto dlho čakať, kým dokončí odosielanie (potom sa nechá bežať). */
+    private const val CLOSE_WAIT_MS = 60_000L
+
     /** Skúška odomknutia: čas na zamknutie a položenie telefónu tak, ako leží v noci. */
     private const val TEST_DELAY_MS = 60_000L
 
@@ -173,6 +176,10 @@ object NightRun {
         var postponed = false
         /** Diagnostika zámku pri NO_KEYPAD (len identifikátory a počty, nikdy PIN ani texty). */
         var unlockDiag: String? = null
+        /** Nahrávanie sa spustilo (na konci sa TikTok zavrie). */
+        var ranUpload = false
+        /** Čo sa urobilo pri zavretí TikToku (do výsledku noci). */
+        var closeNote: String? = null
     }
 
     private fun runNight(app: Context) {
@@ -196,6 +203,7 @@ object NightRun {
             finish(app, s)
             Unlock.release(cpu)
         }
+        if (text != null && s.closeNote != null) text += "\nZavretie TikToku: ${s.closeNote}"
         if (text != null && !s.postponed) {
             Store.setNightResult(app, text)
             notify(app, NOTIF_ID, text)
@@ -300,6 +308,7 @@ object NightRun {
             s.userPresent = true
             return fail("beží iné nahrávanie")
         }
+        s.ranUpload = true
         var watchdog = false
         val left = deadline - SystemClock.uptimeMillis()
         if (!latch.await(maxOf(left, 0L), TimeUnit.MILLISECONDS)) {
@@ -441,8 +450,9 @@ object NightRun {
     // ------------------------------------------------------------------
 
     /**
-     * Vždy na konci: ak sme telefón rozsvietili / odomkli MY a používateľ nezasiahol (Stop, dotyk karty), plocha,
-     * skrytie karty (príznak „obrazovka nezhasne“), uvoľnenie wake locku a zamknutie (Android 9+).
+     * Vždy na konci: ak sme telefón rozsvietili / odomkli MY a používateľ nezasiahol (Stop, dotyk karty), plocha
+     * (po nahrávaní aj zavretie TikToku, ak už nič neodosiela), skrytie karty (príznak „obrazovka nezhasne“),
+     * uvoľnenie wake locku a zamknutie (Android 9+). Zavretie TikToku zamknutiu nikdy nezabráni.
      */
     private fun finish(app: Context, s: Session) {
         val svc = s.svc
@@ -451,7 +461,11 @@ object NightRun {
         val lockIt = ours && !s.userPresent && svc != null && pm.isInteractive
         if (lockIt && svc != null) {
             try {
-                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                if (s.ranUpload) {
+                    s.closeNote = svc.closeTikTok(CLOSE_WAIT_MS)
+                } else {
+                    svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                }
                 Thread.sleep(800)
             } catch (e: Exception) {
             }

@@ -26,6 +26,12 @@
     <string name="header_version">TikTok Nahrávač %1$s · %2$s</string>
     <string name="tiktok_pkg">TikTok: %1$s</string>
     <string name="tiktok_missing">TikTok sa nenašiel</string>
+    <string name="btn_update">Aktualizovať</string>
+    <string name="update_checking">Hľadám novú verziu…</string>
+    <string name="update_latest">Máš najnovšiu verziu (%1$s).</string>
+    <string name="update_downloading">Sťahujem %1$s…</string>
+    <string name="update_progress">%1$d %%</string>
+    <string name="update_failed">Aktualizácia zlyhala (%1$s), otváram odkaz v prehliadači.</string>
     <string name="a11y_status_on">Služba dostupnosti: zapnutá</string>
     <string name="a11y_status_off">Služba dostupnosti: vypnutá</string>
     <string name="btn_a11y_settings">Nastavenia dostupnosti</string>

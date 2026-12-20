@@ -13,7 +13,9 @@ android {
         targetSdk = 34
         // V CI sa versionCode zvysuje podla cisla behu, aby sa APK dalo instalovat ako aktualizacia.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
-        versionName = "0.6.1"
+        versionName = "0.6.2"
+        // Commit buildu (CI: GITHUB_SHA) - aktualizácia v appke ho porovná s version.txt vo vydaní 'latest'.
+        buildConfigField("String", "GIT_SHA", "\"" + (System.getenv("GITHUB_SHA") ?: "") + "\"")
     }
 
     // Pevny podpisovy kluc (verejny "debug" kluc, nie tajomstvo), aby sa nove verzie instalovali ako aktualizacia.
@@ -34,6 +36,10 @@ android {
         release {
             isMinifyEnabled = false
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

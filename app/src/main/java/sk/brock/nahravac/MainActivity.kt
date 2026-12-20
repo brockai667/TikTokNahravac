@@ -59,6 +59,10 @@ class MainActivity : Activity() {
     private lateinit var btnNightTime: Button
     private lateinit var btnPin: Button
     private lateinit var tvNightResult: TextView
+    private lateinit var btnUpdate: Button
+
+    /** Práve beží kontrola / sťahovanie aktualizácie. */
+    private var updateBusy = false
 
     private var channels: List<Channel> = emptyList()
     private var channelsError: String? = null
@@ -109,6 +113,8 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnClearMacro).setOnClickListener { confirmClearMacro() }
         findViewById<Button>(R.id.btnDiag).setOnClickListener { shareDiagnostics() }
         btnRunAll.setOnClickListener { onRunAllClicked() }
+        btnUpdate = findViewById(R.id.btnUpdate)
+        btnUpdate.setOnClickListener { checkUpdate() }
 
         swNight = findViewById(R.id.swNight)
         btnNightTime = findViewById(R.id.btnNightTime)
@@ -1018,6 +1024,66 @@ class MainActivity : Activity() {
             } else {
                 toast(getString(R.string.toast_storage_denied), long = true)
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Aktualizácia appky
+    // ------------------------------------------------------------------
+
+    /**
+     * Aktualizovať: zistí verziu vo vydaní `latest`; ak je iná, stiahne APK a spustí systémovú inštaláciu. Keď kontrola
+     * alebo sťahovanie zlyhá, otvorí odkaz na APK v prehliadači.
+     */
+    private fun checkUpdate() {
+        if (updateBusy) return
+        updateBusy = true
+        btnUpdate.isEnabled = false
+        toast(getString(R.string.update_checking))
+        Thread {
+            var error: String? = null
+            var file: java.io.File? = null
+            var latest: String? = null
+            try {
+                val remote = Updater.fetchRemote()
+                if (!Updater.isNewer(remote)) {
+                    latest = remote.version
+                } else {
+                    ui.post { if (!isDestroyed) toast(getString(R.string.update_downloading, remote.version)) }
+                    file = Updater.download(this) { percent ->
+                        if (percent >= 0) ui.post { if (!isDestroyed) btnUpdate.text = getString(R.string.update_progress, percent) }
+                    }
+                }
+            } catch (e: Exception) {
+                error = e.message ?: e.javaClass.simpleName
+            }
+            val err = error
+            val apk = file
+            val newest = latest
+            ui.post {
+                updateBusy = false
+                if (isDestroyed) return@post
+                btnUpdate.isEnabled = true
+                btnUpdate.setText(R.string.btn_update)
+                when {
+                    err != null -> fallbackUpdate(err)
+                    apk != null -> try {
+                        Updater.install(this, apk)
+                    } catch (e: Exception) {
+                        fallbackUpdate(e.message ?: e.javaClass.simpleName)
+                    }
+                    else -> toast(getString(R.string.update_latest, newest ?: BuildConfig.VERSION_NAME), long = true)
+                }
+            }
+        }.start()
+    }
+
+    private fun fallbackUpdate(why: String) {
+        toast(getString(R.string.update_failed, why), long = true)
+        try {
+            Updater.openInBrowser(this)
+        } catch (e: Exception) {
+            // bez prehliadača ostane aspoň správa
         }
     }
 

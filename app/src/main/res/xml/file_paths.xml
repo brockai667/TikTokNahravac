@@ -7,4 +7,6 @@
     <!-- Vypisy stromu obrazovky (kalibracia): Android/data/sk.brock.nahravac/files/dumps/ -->
     <external-files-path name="dumps" path="dumps/" />
     <files-path name="dumps_internal" path="dumps/" />
+    <!-- Stiahnutá aktualizácia appky: cache/update/app-debug.apk -->
+    <cache-path name="update" path="update/" />
 </paths>

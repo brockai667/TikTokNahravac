@@ -32,6 +32,13 @@ jobs:
           name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      # Pre aktualizáciu v appke: 1. riadok versionName, 2. riadok commit.
+      - name: Write version.txt
+        run: |
+          sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -n 1 > version.txt
+          echo "$GITHUB_SHA" >> version.txt
+          cat version.txt
+
       # Tag 'latest' sa posunie na aktualny commit, release sa nizsie aktualizuje (APK sa nahradi).
       - name: Move 'latest' tag
         run: |
@@ -43,6 +50,8 @@ jobs:
         with:
           tag_name: latest
           name: TikTok Nahrávač (latest)
-          body: Posledný debug build z vetvy main. Stiahni app-debug.apk a nainštaluj.
-          files: app/build/outputs/apk/debug/app-debug.apk
+          body: Posledný debug build z vetvy main. Stiahni app-debug.apk a nainštaluj (alebo v appke ťukni na Aktualizovať).
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            version.txt
           prerelease: false

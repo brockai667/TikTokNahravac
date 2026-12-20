@@ -14,6 +14,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Po nahrávaní: ukončenie TikToku na pozadí (bežné povolenie). -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- Aktualizácia z appky: spustenie systémovej inštalácie stiahnutého APK. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Len pre Android 8-9; od Androidu 10 appka zapisuje do galerie cez MediaStore bez povolenia. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
