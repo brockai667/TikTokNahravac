@@ -195,7 +195,10 @@ object Unlock {
                 return it
             }
         }
-        // 4) Záloha: potiahnutia (druhé dlhšie a pomalšie).
+        // 4) Záloha: potiahnutia (druhé dlhšie a pomalšie). Priehľadná aktivita musí najprv preč - zakrýva zámok
+        //    a potiahnutie by skončilo na nej, nie na zamknutej obrazovke.
+        BouncerActivity.close()
+        Thread.sleep(700)
         for (slow in listOf(false, true)) {
             if (!isLocked(service)) return null
             swipeUp(service, t, slow)
