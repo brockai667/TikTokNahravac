@@ -7,6 +7,10 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -15,17 +19,21 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import java.lang.ref.WeakReference
 import java.nio.CharBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Nočné rozsvietenie a odomknutie telefónu (len pre [NightRun]). Volať mimo hlavného vlákna.
  *
  * TVRDÉ PRAVIDLO: najviac JEDEN pokus o PIN za beh. Kým sa nezadá prvá číslica, overí sa, že na obrazovke je celá
  * klávesnica (všetkých 10 číslic); inak sa odíde bez jediného ťuku (to nie je zlý PIN). Zámok obrazovky sa nikdy
- * neukladá do diagnostiky ani do logu a PIN sa nikde nevypisuje.
+ * neukladá do diagnostiky ani do logu a PIN sa nikde nevypisuje. Diagnostika ([lastDiagnostic]) obsahuje len
+ * identifikátory, triedy a počty - nikdy texty ani popisy uzlov (na zamknutej obrazovke sú súkromné notifikácie).
  */
 object Unlock {
     enum class Result {
@@ -50,9 +58,26 @@ object Unlock {
     private const val POLL_MS = 250L
     private const val UNLOCK_WAIT_MS = 6_000L
 
+    /** Najviac toľko sa čaká, kým je zamknutá obrazovka pripravená (okno SystemUI existuje). */
+    private const val READY_WAIT_MS = 5_000L
+
+    /** Po requestDismissKeyguard sa na klávesnicu čaká najviac toľko. */
+    private const val DISMISS_WAIT_MS = 6_000L
+
     private val ENTER_LABELS = listOf("OK", "Enter", "Done", "Hotovo", "Potvrdiť", "Zadať", "Pokračovať")
 
+    /** Identifikátory zaujímavé pre diagnostiku klávesnice (idú v zozname dopredu). */
+    private val DIAG_ID_HINT = Regex("key|pin|bouncer|lock|pass|pad|security|digit", RegexOption.IGNORE_CASE)
+
     private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * Krátky bezpečný popis toho, čo telefón videl pri poslednom [Result.NO_KEYPAD] (null = nebolo). Len počty,
+     * balíky, typy okien, identifikátory uzlov a výsledky krokov; nikdy PIN, číslice, texty ani popisy.
+     */
+    @Volatile
+    var lastDiagnostic: String? = null
+        private set
 
     fun keyguard(ctx: Context): KeyguardManager = ctx.getSystemService(KeyguardManager::class.java)
 
@@ -99,37 +124,95 @@ object Unlock {
     }
 
     /**
-     * Odomkne zamknutý telefón PINom [pin] (pole nemení - vynuluje ho volajúci). Postup: potiahnutie nahor →
-     * čakanie na klávesnicu SystemUI → kontrola, že sú tam všetky číslice → číslice (ACTION_CLICK, inak ťuk) →
-     * OK/Enter, len ak je telefón stále zamknutý. Heslo s písmenami: ACTION_SET_TEXT + Enter. Vzor: nepodporované.
+     * Odomkne zamknutý telefón PINom [pin] (pole nemení - vynuluje ho volajúci). Postup: čakanie na zamknutú
+     * obrazovku → klávesnica už je? → requestDismissKeyguard (systém ukáže klávesnicu sám, bez dotyku) → záloha:
+     * potiahnutie nahor (druhé dlhšie a pomalšie) → kontrola, že sú tam všetky číslice → číslice (ACTION_CLICK,
+     * inak ťuk) → OK/Enter, len ak je telefón stále zamknutý. Heslo s písmenami: ACTION_SET_TEXT + Enter.
+     * Vzor: nepodporované. Vyvolanie klávesnice nie je pokus o PIN.
      */
     fun unlock(service: AccessibilityService, pin: CharArray?): Result {
+        lastDiagnostic = null
         val pm = service.getSystemService(PowerManager::class.java)
         if (!pm.isInteractive) return Result.SCREEN_OFF
         if (!isLocked(service)) return Result.NOT_LOCKED
         if (!keyguard(service).isDeviceSecure) {
             // Zámok bez PINu (potiahnutie): stačí gesto.
-            swipeUp(service)
+            swipeUp(service, null, slow = false)
             return if (waitUnlocked(service)) Result.NOT_LOCKED else Result.NO_KEYPAD
         }
         if (pin == null || pin.isEmpty()) return Result.NO_PIN
 
-        // Bouncer (klávesnica) - najviac 2 potiahnutia; potiahnutie nie je pokus o PIN.
-        var bouncer: Bouncer? = null
-        for (swipe in 1..2) {
-            bouncer = findBouncer(service, if (swipe == 1) 600L else 0L)
-            if (bouncer != null) break
+        val trace = Trace()
+        try {
+            val bouncer = showBouncer(service, trace)
             if (!isLocked(service)) return Result.NOT_LOCKED
-            swipeUp(service)
-            bouncer = findBouncer(service, KEYPAD_WAIT_MS)
-            if (bouncer != null) break
+            val res = when (bouncer) {
+                null -> Result.NO_KEYPAD
+                is Bouncer.Pattern -> Result.PATTERN
+                is Bouncer.Keypad -> enterPin(service, bouncer, pin)
+                is Bouncer.Password -> enterPassword(service, bouncer, pin)
+            }
+            if (res == Result.NO_KEYPAD) {
+                lastDiagnostic = try {
+                    describe(service, trace)
+                } catch (e: Exception) {
+                    "Diag: chyba ${e.javaClass.simpleName}"
+                }
+            }
+            return res
+        } finally {
+            // Priehľadná aktivita nesmie ostať visieť nad zámkom (telefón ostane zamknutý, ak sa nič nezadalo).
+            BouncerActivity.close()
         }
-        if (!isLocked(service)) return Result.NOT_LOCKED
-        return when (val b = bouncer) {
-            null -> Result.NO_KEYPAD
-            is Bouncer.Pattern -> Result.PATTERN
-            is Bouncer.Keypad -> enterPin(service, b, pin)
-            is Bouncer.Password -> enterPassword(service, b, pin)
+    }
+
+    // ------------------------------------------------------------------
+    // Vyvolanie klávesnice (bez pokusu o PIN)
+    // ------------------------------------------------------------------
+
+    /** Čo sa dialo pri vyvolávaní klávesnice (len pre diagnostiku). */
+    private class Trace {
+        var readyMs = -1L
+        var path = "-"
+        val gestures = ArrayList<String>()
+    }
+
+    private fun showBouncer(service: AccessibilityService, t: Trace): Bouncer? {
+        BouncerActivity.reset()
+        // 1) Zamknutá obrazovka musí byť pripravená (po prebudení z hlbokého spánku býva pomalá).
+        val start = SystemClock.uptimeMillis()
+        if (waitSystemUi(service, READY_WAIT_MS)) t.readyMs = SystemClock.uptimeMillis() - start
+        // 2) Klávesnica už je?
+        findBouncer(service, 600L)?.let {
+            t.path = "už bola"
+            return it
+        }
+        if (!isLocked(service)) return null
+        // 3) Bez dotyku: systém ukáže klávesnicu sám (funguje aj pri zakrytom senzore priblíženia).
+        if (BouncerActivity.start(service)) {
+            findBouncer(service, DISMISS_WAIT_MS)?.let {
+                t.path = "systém"
+                return it
+            }
+        }
+        // 4) Záloha: potiahnutia (druhé dlhšie a pomalšie).
+        for (slow in listOf(false, true)) {
+            if (!isLocked(service)) return null
+            swipeUp(service, t, slow)
+            findBouncer(service, KEYPAD_WAIT_MS)?.let {
+                t.path = if (slow) "potiahnutie 2" else "potiahnutie 1"
+                return it
+            }
+        }
+        return null
+    }
+
+    private fun waitSystemUi(service: AccessibilityService, ms: Long): Boolean {
+        val end = SystemClock.uptimeMillis() + ms
+        while (true) {
+            if (systemUiRoots(service).isNotEmpty()) return true
+            if (SystemClock.uptimeMillis() >= end) return false
+            Thread.sleep(POLL_MS)
         }
     }
 
@@ -175,7 +258,7 @@ object Unlock {
         }
     }
 
-    private fun systemUiNodes(service: AccessibilityService): List<AccessibilityNodeInfo> {
+    private fun systemUiRoots(service: AccessibilityService): List<AccessibilityNodeInfo> {
         val roots = ArrayList<AccessibilityNodeInfo>()
         try {
             for (w in service.windows) {
@@ -192,6 +275,12 @@ object Unlock {
         } catch (e: Exception) {
             return emptyList()
         }
+        return roots
+    }
+
+    private fun systemUiNodes(service: AccessibilityService): List<AccessibilityNodeInfo> {
+        val roots = systemUiRoots(service)
+        if (roots.isEmpty()) return emptyList()
         return try {
             Nodes.collect(roots)
         } catch (e: Exception) {
@@ -301,8 +390,102 @@ object Unlock {
     }
 
     // ------------------------------------------------------------------
+    // Diagnostika pri NO_KEYPAD (len identifikátory, triedy a počty)
+    // ------------------------------------------------------------------
+
+    private fun describe(service: AccessibilityService, t: Trace): String {
+        val wins = try {
+            service.windows ?: emptyList()
+        } catch (e: Exception) {
+            emptyList<AccessibilityWindowInfo>()
+        }
+        val winParts = wins.take(8).map { w ->
+            val pkg = try {
+                w.root?.packageName?.toString()
+            } catch (e: Exception) {
+                null
+            } ?: "?"
+            "${pkg.removePrefix("com.")}/${winType(w.type)}"
+        }
+        val roots = systemUiRoots(service)
+        val nodes = systemUiNodes(service)
+        val visible = nodes.filter { it.isVisibleToUser }
+        val digits = (0..9).count { digitKey(nodes, it) != null }
+        val fields = visible.count { it.isEditable || it.isPassword }
+        val ids = visible.mapNotNull { n -> n.viewIdResourceName?.substringAfter(":id/")?.takeIf { it.isNotBlank() } }
+            .distinct()
+            .sortedBy { if (DIAG_ID_HINT.containsMatchIn(it)) 0 else 1 }
+            .take(12)
+            .map { it.take(24) }
+        val pm = service.getSystemService(PowerManager::class.java)
+        val sb = StringBuilder("Diag:")
+        sb.append(" okná ").append(wins.size).append(" [").append(winParts.joinToString(", ")).append("]")
+        sb.append("; SystemUI ").append(if (roots.isEmpty()) "nie" else "áno")
+        sb.append(if (t.readyMs >= 0) " (o ${t.readyMs} ms)" else " (nedočkal sa)")
+        sb.append("; uzly ").append(nodes.size).append(" (viditeľné ").append(visible.size).append(")")
+        sb.append("; číslice ").append(digits).append("/10")
+        sb.append("; polia ").append(fields)
+        sb.append("; id: ").append(if (ids.isEmpty()) "-" else ids.joinToString(","))
+        sb.append("; cesta: ").append(t.path)
+        sb.append("; gestá: ").append(if (t.gestures.isEmpty()) "-" else t.gestures.joinToString(","))
+        sb.append("; dismiss: ").append(BouncerActivity.state)
+        sb.append("; priblíženie: ").append(proximity(service))
+        sb.append("; obrazovka ").append(if (pm.isInteractive) "zap" else "vyp")
+        sb.append(", zamknuté ").append(if (isLocked(service)) "áno" else "nie")
+        return sb.toString()
+    }
+
+    private fun winType(type: Int): String = when (type) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> "app"
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "ime"
+        AccessibilityWindowInfo.TYPE_SYSTEM -> "sys"
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "a11y"
+        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "div"
+        6 -> "zoom" // TYPE_MAGNIFICATION_OVERLAY (API 33)
+        else -> type.toString()
+    }
+
+    /** Jedno čítanie senzora priblíženia (najviac 1,5 s): zakrytý / odkrytý / bez senzora / bez údaja. */
+    private fun proximity(ctx: Context): String {
+        val sm = ctx.getSystemService(SensorManager::class.java) ?: return "bez senzora"
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY) ?: return "bez senzora"
+        val value = FloatArray(1)
+        val got = CountDownLatch(1)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent?) {
+                val v = event?.values ?: return
+                if (v.isEmpty() || got.count == 0L) return
+                value[0] = v[0]
+                got.countDown()
+            }
+
+            override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
+        }
+        return try {
+            if (!sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL, main)) {
+                "nedostupné"
+            } else if (!got.await(1_500L, TimeUnit.MILLISECONDS)) {
+                "bez údaja"
+            } else if (value[0] < sensor.maximumRange) {
+                "zakrytý"
+            } else {
+                "odkrytý"
+            }
+        } catch (e: Exception) {
+            "chyba"
+        } finally {
+            try {
+                sm.unregisterListener(listener)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Gestá
     // ------------------------------------------------------------------
+
+    private const val G_OK = "ok"
 
     /** ACTION_CLICK na kláves (alebo klikateľného predka), inak ťuk gestom do jeho stredu. */
     private fun press(service: AccessibilityService, node: AccessibilityNodeInfo): Boolean {
@@ -315,47 +498,55 @@ object Unlock {
         if (clicked) return true
         val r = Nodes.bounds(node)
         if (r.isEmpty) return false
-        return gesture(service, Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }, 60L)
+        return gesture(service, Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }, 60L) == G_OK
     }
 
-    private fun swipeUp(service: AccessibilityService) {
+    /** Potiahnutie nahor; [slow] = dlhšie (85 % → 15 %) a pomalšie (700 ms). Výsledok gesta ide do [t]. */
+    private fun swipeUp(service: AccessibilityService, t: Trace?, slow: Boolean) {
         val size = Nodes.screenSize(service)
         val x = size.x / 2f
-        gesture(service, Path().apply {
-            moveTo(x, size.y * 0.80f)
-            lineTo(x, size.y * 0.30f)
-        }, 250L)
-        Thread.sleep(500)
+        val status = gesture(service, Path().apply {
+            moveTo(x, size.y * (if (slow) 0.85f else 0.80f))
+            lineTo(x, size.y * (if (slow) 0.15f else 0.30f))
+        }, if (slow) 700L else 250L)
+        t?.gestures?.add(status)
+        Thread.sleep(if (slow) 800L else 500L)
     }
 
-    private fun gesture(service: AccessibilityService, path: Path, ms: Long): Boolean {
+    /** Vráti „ok“ (onCompleted), „zrušené“ (onCancelled), „neodoslané“, „bez odpovede“ alebo „chyba“. */
+    private fun gesture(service: AccessibilityService, path: Path, ms: Long): String {
         val description = try {
             GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, ms)).build()
         } catch (e: Exception) {
-            return false
+            return "chyba"
         }
         val done = CountDownLatch(1)
-        val ok = AtomicBoolean(false)
+        val status = AtomicReference("bez odpovede")
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                ok.set(true)
+                status.set(G_OK)
                 done.countDown()
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                status.set("zrušené")
                 done.countDown()
             }
         }
+        val dispatchedFlag = AtomicBoolean(true)
         main.post {
             val dispatched = try {
                 service.dispatchGesture(description, callback, null)
             } catch (e: Exception) {
                 false
             }
-            if (!dispatched) done.countDown()
+            if (!dispatched) {
+                dispatchedFlag.set(false)
+                done.countDown()
+            }
         }
         done.await(ms + 3_000L, TimeUnit.MILLISECONDS)
-        return ok.get()
+        return if (!dispatchedFlag.get()) "neodoslané" else status.get()
     }
 }
 
@@ -373,5 +564,131 @@ class WakeActivity : Activity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
         Handler(Looper.getMainLooper()).postDelayed({ if (!isFinishing) finish() }, 1_500L)
+    }
+}
+
+/**
+ * Vyvolanie klávesnice zámku bez dotyku: priehľadná aktivita nad zámkom (nič neukazuje) zavolá
+ * [KeyguardManager.requestDismissKeyguard] a systém ukáže PIN klávesnicu sám. Nie je to pokus o PIN.
+ * Vždy sa zavrie: po výsledku (úspech / zrušené / chyba), po [LIFETIME_MS] alebo cez [close] na konci odomykania.
+ * Keď sa nič nezadá, telefón ostane zamknutý.
+ */
+class BouncerActivity : Activity() {
+    companion object {
+        private const val LIFETIME_MS = 45_000L
+
+        /** Stav posledného vyvolania (pre diagnostiku): nespustené, spúšťa sa, vznikla, požiadané, úspech… */
+        @Volatile
+        var state: String = "nespustené"
+            private set
+
+        /** False = aktivita sa má hneď zavrieť (aj keď vznikne neskoro). */
+        @Volatile
+        private var wanted = false
+
+        @Volatile
+        private var current: WeakReference<BouncerActivity>? = null
+
+        private val main = Handler(Looper.getMainLooper())
+
+        /** Spustí aktivitu z kontextu služby dostupnosti. False = nedala sa spustiť. */
+        fun start(ctx: Context): Boolean {
+            wanted = true
+            state = "spúšťa sa"
+            return try {
+                ctx.startActivity(
+                    Intent(ctx, BouncerActivity::class.java).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                    )
+                )
+                true
+            } catch (e: Exception) {
+                wanted = false
+                state = "nespustené (${e.javaClass.simpleName})"
+                false
+            }
+        }
+
+        fun reset() {
+            state = "nespustené"
+        }
+
+        /** Zavrie aktivitu (ak ešte je); volá sa vždy na konci odomykania. */
+        fun close() {
+            wanted = false
+            main.post { current?.get()?.let { if (!it.isFinishing) it.finish() } }
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var requested = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!wanted) {
+            finish()
+            return
+        }
+        current = WeakReference(this)
+        state = "vznikla"
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        handler.postDelayed({
+            if (state == "vznikla" || state == "požiadané") state = "limit"
+            done()
+        }, LIFETIME_MS)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (requested || isFinishing) return
+        requested = true
+        // Až keď je okno viditeľné (inak systém vráti onDismissError).
+        handler.postDelayed({ request() }, 200L)
+    }
+
+    private fun request() {
+        if (isFinishing || !wanted) return
+        try {
+            getSystemService(KeyguardManager::class.java).requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        state = "úspech"
+                        done()
+                    }
+
+                    override fun onDismissCancelled() {
+                        state = "zrušené"
+                        done()
+                    }
+
+                    override fun onDismissError() {
+                        state = "chyba"
+                        done()
+                    }
+                },
+            )
+            if (state == "vznikla") state = "požiadané"
+        } catch (e: Exception) {
+            state = "výnimka ${e.javaClass.simpleName}"
+            done()
+        }
+    }
+
+    private fun done() {
+        runOnUiThread { if (!isFinishing) finish() }
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (current?.get() === this) current = null
+        super.onDestroy()
     }
 }

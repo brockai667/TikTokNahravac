@@ -52,6 +52,15 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Vyvolanie klávesnice zámku bez dotyku (requestDismissKeyguard) pri nočnom behu; nič neukazuje, vždy sa
+             sama zavrie. -->
+        <activity
+            android:name=".BouncerActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Budík nočného behu: spúšťa ho len PendingIntent appky. -->
         <receiver
             android:name=".NightAlarmReceiver"

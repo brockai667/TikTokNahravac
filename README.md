@@ -2,7 +2,7 @@
 
 Malá Android appka (Kotlin, obyčajné Views), ktorá nahráva videá z faceless fabrík na TikTok priamo z telefónu (natívny upload) namiesto Buffera. Appka sa **raz naučí postup nahrávania** (ty ho raz urobíš rukou) a potom ho za teba zopakuje pre každý kanál. Účet kanála v TikToku prepína sama.
 
-## Čo robí (0.6.0)
+## Čo robí (0.6.1)
 
 - Pre každý kanál z `app/src/main/assets/channels.json` (Plain Sight, Suddenly Rich, ColdCaseDaily, MindBlownDaily, BrainHeist – všetky účty sú prihlásené v jednom TikToku) načíta najnovšie diely z fabriky.
 - Jedno veľké tlačidlo **▶ Nahrať N videí na TikTok**: pre každý kanál stiahne najnovší diel (obal + video) do galérie (`DCIM/TikTokNahravac`, video je najnovšie), v TikToku prepne na správny účet a prehrá naučený postup: + → Upload → prvé video → Next → (obal) → popis → Post.
@@ -70,12 +70,14 @@ Sekcia **Nočné nahrávanie** v appke (pod Nastaveniami dostupnosti):
 
 - **Nahrávať samo v noci** (predvolene vypnuté) a **Čas** (predvolene 4:00). Budík je presný (`setAlarmClock`); po reštarte telefónu, aktualizácii appky a zmene času sa naplánuje znova.
 - **Zadať PIN** – PIN zámky obrazovky zadáš raz, dvakrát pre kontrolu. Ostane len v tomto telefóne, zašifrovaný kľúčom v Android Keystore (appka nemá zálohu ani internetový prenos PINu, nikde ho neukazuje ani nezapisuje do diagnostiky). **Zmazať PIN** ho zmaže a nočné nahrávanie vypne. Heslo s písmenami ide tiež (zaškrtni „Heslo s písmenami“); vzor (pattern) nie.
-- **Vyskúšať odomknutie** – po Spustiť zamkni telefón; o 20 s sa sám rozsvieti, odomkne, prejde na plochu a zamkne. Výsledok príde v notifikácii.
+- **Vyskúšať odomknutie** – po Spustiť zamkni telefón a polož ho tak, ako leží v noci (na nabíjačke, rovnakou stranou nahor); o 60 s sa sám rozsvieti, odomkne, prejde na plochu a zamkne. Výsledok príde v notifikácii.
 - Pod tým: ďalší beh a výsledok poslednej noci (rovnaký text ako notifikácia, napr. „Nočné nahrávanie: 3 z 3 hotové“, nenahraté kanály a tiché fabriky).
 
 Čo sa v noci deje: kontrola (služba beží, postup je naučený, batéria aspoň 15 % alebo nabíjačka, neprebieha hovor) → rozsvietenie → odomknutie → čakanie na sieť (najviac 90 s) → stíšenie médií → obnovenie všetkých kanálov (zlyhaný feed ešte 2×) → nahratie najnovšieho nového dielu každého kanála (rovnako ako veľké tlačidlo) → plocha → zamknutie, hlasitosť späť. Celý beh má strop 60 min. Ak telefón práve používaš (odomknutý so zapnutou obrazovkou), beh sa odloží o 10 min (najviac 6×), potom sa v ten deň vynechá. Ak počas behu ťukneš na kartu alebo na Stop, appka telefón na konci nezamkne.
 
 **Bezpečnosť PINu:** appka skúsi PIN **najviac raz za beh**. Ak telefón ostane zamknutý, ďalší pokus neurobí, nočné nahrávanie vypne a pošle notifikáciu – kým PIN nezadáš znova (opakované zlé PINy by mohli telefón zablokovať alebo vymazať). Ak nenájde celú klávesnicu zámku, nezadá nič (to sa nepočíta ako zlý PIN a nočné nahrávanie ostane zapnuté).
+
+**Klávesnica zámku (od 0.6.1):** appka najprv počká, kým je zamknutá obrazovka pripravená, potom požiada systém, aby klávesnicu ukázal sám (`requestDismissKeyguard` z neviditeľnej aktivity – bez dotyku, funguje aj pri zakrytom senzore priblíženia), a až potom skúsi potiahnutie nahor (druhé dlhšie a pomalšie). Ak sa klávesnica nenájde, notifikácia aj výsledok noci majú riadok `Diag:` – okná (balík/typ), či je okno SystemUI, počet uzlov, koľko z 10 číslic sa našlo, do 12 identifikátorov prvkov SystemUI, výsledok gest a requestDismissKeyguard a či je senzor priblíženia zakrytý. Nikdy PIN, zadané číslice ani texty z obrazovky.
 
 Obmedzenia:
 

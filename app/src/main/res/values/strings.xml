@@ -95,9 +95,9 @@
     <string name="toast_pin_cleared">PIN zmazaný. Nočné nahrávanie je vypnuté.</string>
     <string name="toast_pin_failed">PIN sa nepodarilo uložiť (%1$s).</string>
     <string name="test_title">Vyskúšať odomknutie</string>
-    <string name="test_text">Po ťuknutí na Spustiť zamkni telefón bočným tlačidlom. O 20 s sa sám rozsvieti, odomkne (jeden pokus), prejde na plochu a znova zamkne. Výsledok príde v notifikácii.</string>
+    <string name="test_text">Po ťuknutí na Spustiť zamkni telefón bočným tlačidlom a polož ho tak, ako leží v noci (na nabíjačke, rovnakou stranou nahor). O 60 s sa sám rozsvieti, odomkne (jeden pokus), prejde na plochu a znova zamkne. Výsledok príde v notifikácii.</string>
     <string name="test_start">Spustiť</string>
-    <string name="toast_test_started">Zamkni telefón teraz. O 20 s sa odomkne.</string>
+    <string name="toast_test_started">Zamkni telefón a polož ho ako v noci. O 60 s sa odomkne.</string>
     <string name="toast_night_busy">Nočný beh alebo skúška už beží.</string>
     <string name="notif_night_channel">Nočné nahrávanie</string>
 

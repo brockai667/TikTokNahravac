@@ -473,7 +473,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** „Vyskúšať odomknutie“: o 20 s rozsvieti a odomkne (jeden pokus), plocha, zamknutie; výsledok v notifikácii. */
+    /** „Vyskúšať odomknutie“: o 60 s rozsvieti a odomkne (jeden pokus), plocha, zamknutie; výsledok v notifikácii. */
     private fun confirmTestUnlock() {
         if (TikTokAccessibilityService.instance == null) {
             toast(getString(R.string.toast_a11y_not_enabled), long = true)

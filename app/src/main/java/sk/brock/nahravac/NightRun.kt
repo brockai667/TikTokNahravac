@@ -47,8 +47,8 @@ object NightRun {
     /** Po poslednom uverejnení ostane TikTok ešte takto dlho v popredí, kým sa video odošle. */
     private const val AFTER_LAST_POST_MS = 90_000L
 
-    /** Skúška odomknutia: čas na zamknutie telefónu. */
-    private const val TEST_DELAY_MS = 20_000L
+    /** Skúška odomknutia: čas na zamknutie a položenie telefónu tak, ako leží v noci. */
+    private const val TEST_DELAY_MS = 60_000L
 
     private const val NOTIF_CHANNEL = "nocne"
     private const val NOTIF_ID = 2001
@@ -171,6 +171,8 @@ object NightRun {
         var muted = false
         /** Beh sa len odložil o 10 min (bez notifikácie). */
         var postponed = false
+        /** Diagnostika zámku pri NO_KEYPAD (len identifikátory a počty, nikdy PIN ani texty). */
+        var unlockDiag: String? = null
     }
 
     private fun runNight(app: Context) {
@@ -258,7 +260,7 @@ object NightRun {
         val svc = s.svc ?: return fail("služba dostupnosti nebeží")
         val pm = app.getSystemService(PowerManager::class.java)
         val unlockText = wakeAndUnlock(app, s)
-        if (unlockText != null) return fail(unlockText)
+        if (unlockText != null) return fail(unlockText) + (s.unlockDiag?.let { "\n$it" } ?: "")
         if (!pm.isInteractive) return fail("obrazovka zhasla (niekto stlačil bočné tlačidlo?)")
 
         waitNetwork(app)
@@ -339,6 +341,7 @@ object NightRun {
         if (!Unlock.isLocked(app)) return null
         svc.hideOverlay() // karta nesmie zakryť klávesnicu zámku
         val res = unlockOnce(app, svc)
+        if (res == Unlock.Result.NO_KEYPAD) s.unlockDiag = Unlock.lastDiagnostic
         if (res == Unlock.Result.UNLOCKED || res == Unlock.Result.NOT_LOCKED) {
             s.weUnlocked = true
             Thread.sleep(800)
@@ -476,8 +479,9 @@ object NightRun {
     // ------------------------------------------------------------------
 
     /**
-     * „Vyskúšať odomknutie“: o 20 s (čas na zamknutie) rozsvieti, odomkne (jeden pokus, rovnaké pravidlo ako v noci),
-     * prejde na plochu a zamkne. Výsledok v notifikácii. False = už niečo beží.
+     * „Vyskúšať odomknutie“: o 60 s (čas na zamknutie a položenie ako v noci) rozsvieti zhasnutú obrazovku, odomkne
+     * (jeden pokus, rovnaké pravidlo ako v noci), prejde na plochu a zamkne. Výsledok v notifikácii (pri NO_KEYPAD aj
+     * diagnostika). False = už niečo beží.
      */
     fun testUnlock(ctx: Context): Boolean {
         val app = ctx.applicationContext
@@ -486,7 +490,7 @@ object NightRun {
             val pm = app.getSystemService(PowerManager::class.java)
             val cpu = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nahravac:test")
             cpu.setReferenceCounted(false)
-            cpu.acquire(3 * 60_000L)
+            cpu.acquire(4 * 60_000L)
             val s = Session()
             var text = "chyba"
             try {
@@ -504,14 +508,17 @@ object NightRun {
                             "telefón sa nezamkol (zámok sa zapína s oneskorením?) – odomknutie nebolo treba"
                         } else {
                             svc.hideOverlay()
-                            when (val res = unlockOnce(app, svc)) {
+                            val note = if (wasInteractive) "\n(obrazovka svietila už pred skúškou – v noci je zhasnutá)" else ""
+                            val result = when (val res = unlockOnce(app, svc)) {
                                 Unlock.Result.UNLOCKED, Unlock.Result.NOT_LOCKED -> {
                                     s.weUnlocked = true
                                     Thread.sleep(1_500)
                                     "✔ odomknutie funguje"
                                 }
+                                Unlock.Result.NO_KEYPAD -> unlockText(res) + (Unlock.lastDiagnostic?.let { "\n$it" } ?: "")
                                 else -> unlockText(res)
                             }
+                            result + note
                         }
                     }
                 }
