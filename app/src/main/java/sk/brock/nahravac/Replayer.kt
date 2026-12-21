@@ -2466,6 +2466,14 @@ class Replayer(
     private fun igSwitch(user: String, name: String): SubmitResult? {
         overlay.show("Instagram: $name – kontrolujem účet…", stopButton())
         if (!launchApp(IG)) return pfail("Instagram sa nespustil")
+        // Okno „Rate Instagram" prekryje celú appku: odmietne sa (No, Thanks), nič sa nehodnotí.
+        pollApp(IG, 6_000L) { byId(it, "appirater_cancel_button") ?: byId(it, "profile_tab") }?.let { n ->
+            if (n.viewIdResourceName?.endsWith("appirater_cancel_button") == true) {
+                plog("ig: zatváram okno Rate Instagram (No, Thanks)")
+                tap(n)
+                sleepStoppable(1_500)
+            }
+        }
         val tab = pollApp(IG, 30_000L) { byId(it, "profile_tab") }
         if (tab == null) {
             logScreen("ig", IG)
