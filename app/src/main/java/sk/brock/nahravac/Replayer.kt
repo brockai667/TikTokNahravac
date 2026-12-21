@@ -162,6 +162,14 @@ class Replayer(
             "allow while", "allow only", "allow all", "allow access", "allow limited",
             "povoliť len", "povoliť iba", "povoliť všetk", "povoliť prístup", "povoliť obmedzen",
         )
+
+        /**
+         * Tlačidlo „otvoriť nastavenia“ (malými písmenami): v okne TikToku platí ako náprotivok zamietnutia rovnako ako
+         * Allow (napr. okno kontaktov „Open settings / Don't allow“). Nikdy sa naň neťuká.
+         */
+        private val SETTINGS_LABELS = listOf(
+            "open settings", "go to settings", "otvoriť nastavenia", "prejsť do nastavení",
+        )
     }
 
     @Volatile
@@ -1127,7 +1135,8 @@ class Replayer(
                 val pkg = root.packageName?.toString() ?: continue
                 if (pkg !in TikTokShare.PACKAGES && !pkg.contains("permissioncontroller") && pkg != "com.android.packageinstaller") continue
                 val nodes = Nodes.collect(listOf(root)).filter { it.isVisibleToUser }
-                if (nodes.none { isAllowButton(it) }) continue
+                val tiktok = pkg in TikTokShare.PACKAGES
+                if (nodes.none { isAllowButton(it) || (tiktok && isSettingsButton(it)) }) continue
                 val deny = findDeny(nodes) ?: continue
                 val label = Nodes.label(deny) ?: ""
                 val title = dialogTitle(nodes)
@@ -1160,6 +1169,10 @@ class Replayer(
         }
     }
 
+    /** Tlačidlo „Open settings“ / „Otvoriť nastavenia“ (presný text z [SETTINGS_LABELS]). */
+    private fun isSettingsButton(n: AccessibilityNodeInfo): Boolean =
+        listOfNotNull(Nodes.ownText(n), Nodes.ownDesc(n)).any { norm(it) in SETTINGS_LABELS }
+
     /** Tlačidlo zamietnutia: najprv podľa ID systémového okna, potom podľa textu v poradí [DENY_LABELS]. */
     private fun findDeny(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
         nodes.firstOrNull { n -> val id = n.viewIdResourceName ?: ""; DENY_IDS.any { id.endsWith(":id/$it") } }?.let { return it }
@@ -1174,7 +1187,7 @@ class Replayer(
         val msg = nodes.firstOrNull { it.viewIdResourceName?.endsWith(":id/permission_message") == true }?.let { Nodes.ownText(it) }
         val text = msg ?: nodes.mapNotNull { Nodes.ownText(it) }.firstOrNull { t ->
             val l = norm(t)
-            t.length >= 8 && l !in DENY_LABELS && l !in ALLOW_LABELS && ALLOW_PREFIXES.none { l.startsWith(it) }
+            t.length >= 8 && l !in DENY_LABELS && l !in ALLOW_LABELS && l !in SETTINGS_LABELS && ALLOW_PREFIXES.none { l.startsWith(it) }
         } ?: ""
         return text.replace('\n', ' ').take(100)
     }

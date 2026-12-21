@@ -2,7 +2,7 @@
 
 Malá Android appka (Kotlin, obyčajné Views), ktorá nahráva videá z faceless fabrík na TikTok priamo z telefónu (natívny upload) namiesto Buffera. Appka sa **raz naučí postup nahrávania** (ty ho raz urobíš rukou) a potom ho za teba zopakuje pre každý kanál. Účet kanála v TikToku prepína sama.
 
-## Čo robí (0.6.2)
+## Čo robí (0.6.3)
 
 - Pre každý kanál z `app/src/main/assets/channels.json` (Plain Sight, Suddenly Rich, ColdCaseDaily, MindBlownDaily, BrainHeist – všetky účty sú prihlásené v jednom TikToku) načíta najnovšie diely z fabriky.
 - Jedno veľké tlačidlo **▶ Nahrať N videí na TikTok**: pre každý kanál stiahne najnovší diel (obal + video) do galérie (`DCIM/TikTokNahravac`, video je najnovšie), v TikToku prepne na správny účet a prehrá naučený postup: + → Upload → prvé video → Next → (obal) → popis → Post.
@@ -11,6 +11,7 @@ Malá Android appka (Kotlin, obyčajné Views), ktorá nahráva videá z faceles
 - **Nočné nahrávanie (od 0.6.0):** ak ho zapneš, telefón sa v nastavený čas (predvolene 4:00) sám rozsvieti, odomkne tvojím PINom, nahrá nové diely a zase sa zamkne. Pozri nižšie.
 - **Po nahrávaní (od 0.6.2)** appka TikTok zavrie: počká, kým TikTok video odošle (priebeh „45 %“ zmizne, najviac 3 min ručne / 1 min v noci – ak stále odosiela, nechá ho bežať a len prejde na plochu), potom plocha → posledné aplikácie → **Zavrieť všetko** (zavrie aj ostatné appky v zozname; keď sa tlačidlo nenájde, len plocha) → ukončenie TikToku na pozadí. Nočný beh to robí pred zamknutím a výsledok noci má riadok „Zavretie TikToku: …“.
 - **Okná „Allow / Don't allow“ (od 0.6.2):** počas nahrávania appka každé okno povolení (TikTok aj systémové) zamietne – ťukne na Don't allow / Deny / Nepovoliť (inak Not now), ale len keď je v tom istom okne aj tlačidlo Allow/Povoliť, a nikdy na zamknutej obrazovke. Každé nové okno zapíše do diagnostiky („Zamietnuté okno povolení: nadpis“).
+- **Od 0.6.3:** v okne TikToku stačí ako náprotivok aj tlačidlo **Open settings / Otvoriť nastavenia** (napr. okno kontaktov „Open settings / Don’t allow“ → Don't allow). Nočné odomknutie si poradí so Samsung **ochranou pred náhodným dotykom** (v tme: zámok v kruhu) – vytiahne zámok z kruhu (najviac 3 ťahy rôznymi smermi), počas odomykania drží obrazovku zapnutú a v riadku „Diag:“ je „ochrana: áno/nie“. Rovnako to robí „Vyskúšať odomknutie“ – dá sa vyskúšať v tmavej miestnosti.
 - **Aktualizovať** (tlačidlo v hlavičke, od 0.6.2): porovná appku s vydaním `latest` (`version.txt`), novšiu verziu stiahne a spustí inštaláciu (prvýkrát treba povoliť inštaláciu z tejto appky). Keď to zlyhá, otvorí odkaz na APK v prehliadači.
 - **Posledné stiahnutie** – riadok pod tlačidlom: názov, veľkosť, priečinok, dĺžka a odkiaľ je obal, ako ich vidí galéria. **Otvoriť galériu** otvorí naposledy stiahnuté video.
 

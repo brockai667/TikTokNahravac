@@ -64,6 +64,23 @@ object Unlock {
     /** Po requestDismissKeyguard sa na klávesnicu čaká najviac toľko. */
     private const val DISMISS_WAIT_MS = 6_000L
 
+    /** Vlastný zámok obrazovky počas celého odomykania (najviac toľko). */
+    private const val HOLD_MS = 90_000L
+
+    /** Ochrana pred náhodným dotykom (Samsung): najviac toľko ťahov za jedno volanie a za celé odomykanie. */
+    private const val GUARD_TRIES = 3
+    private const val GUARD_TOTAL = 6
+
+    /** Po ťahu sa čaká najviac toľko, kým ochrana zmizne. */
+    private const val GUARD_WAIT_MS = 2_000L
+
+    /** Smery ťahu (x, y) pre 1., 2. a 3. pokus: nahor, doprava, doľava nadol. */
+    private val GUARD_DIRS = arrayOf(floatArrayOf(0f, -1f), floatArrayOf(1f, 0f), floatArrayOf(-0.7071f, 0.7071f))
+
+    /** Trvanie ťahu (ms) a násobok vzdialenosti pre 1., 2. a 3. pokus (ďalší je dlhší a pomalší). */
+    private val GUARD_MS = longArrayOf(650L, 850L, 1_100L)
+    private val GUARD_REACH = floatArrayOf(1.0f, 1.15f, 1.3f)
+
     private val ENTER_LABELS = listOf("OK", "Enter", "Done", "Hotovo", "Potvrdiť", "Zadať", "Pokračovať")
 
     /** Identifikátory zaujímavé pre diagnostiku klávesnice (idú v zozname dopredu). */
@@ -136,13 +153,22 @@ object Unlock {
         if (!pm.isInteractive) return Result.SCREEN_OFF
         if (!isLocked(service)) return Result.NOT_LOCKED
         if (!keyguard(service).isDeviceSecure) {
-            // Zámok bez PINu (potiahnutie): stačí gesto.
-            swipeUp(service, null, slow = false)
-            return if (waitUnlocked(service)) Result.NOT_LOCKED else Result.NO_KEYPAD
+            // Zámok bez PINu (potiahnutie): stačí gesto (najprv preč ochrana pred náhodným dotykom).
+            val t = Trace()
+            t.screen = holdScreen(service)
+            try {
+                clearGuard(service, t)
+                swipeUp(service, null, slow = false)
+                return if (waitUnlocked(service)) Result.NOT_LOCKED else Result.NO_KEYPAD
+            } finally {
+                release(t.screen)
+            }
         }
         if (pin == null || pin.isEmpty()) return Result.NO_PIN
 
         val trace = Trace()
+        // Obrazovka nesmie počas odomykania zhasnúť (vlastný zámok; keď aj tak zhasne, keepAwake ju znova rozsvieti).
+        trace.screen = holdScreen(service)
         try {
             val bouncer = showBouncer(service, trace)
             if (!isLocked(service)) return Result.NOT_LOCKED
@@ -163,6 +189,8 @@ object Unlock {
         } finally {
             // Priehľadná aktivita nesmie ostať visieť nad zámkom (telefón ostane zamknutý, ak sa nič nezadalo).
             BouncerActivity.close()
+            release(trace.screen)
+            trace.screen = null
         }
     }
 
@@ -175,6 +203,18 @@ object Unlock {
         var readyMs = -1L
         var path = "-"
         val gestures = ArrayList<String>()
+
+        /** Vlastný zámok obrazovky počas odomykania (uvoľní sa v finally). */
+        var screen: PowerManager.WakeLock? = null
+
+        /** Koľkokrát obrazovka zhasla a znova sa rozsvietila. */
+        var rewakes = 0
+
+        /** Ochrana pred náhodným dotykom: videná?, počet ťahov, výsledky ťahov, posledný výsledok. */
+        var guardSeen = false
+        var drags = 0
+        val guardLog = ArrayList<String>()
+        var guard = "-"
     }
 
     private fun showBouncer(service: AccessibilityService, t: Trace): Bouncer? {
@@ -182,15 +222,19 @@ object Unlock {
         // 1) Zamknutá obrazovka musí byť pripravená (po prebudení z hlbokého spánku býva pomalá).
         val start = SystemClock.uptimeMillis()
         if (waitSystemUi(service, READY_WAIT_MS)) t.readyMs = SystemClock.uptimeMillis() - start
+        // 1b) Ochrana pred náhodným dotykom (v tme) blokuje všetko - zámok sa musí vytiahnuť z kruhu.
+        clearGuard(service, t)
         // 2) Klávesnica už je?
-        findBouncer(service, 600L)?.let {
+        findBouncer(service, 600L, t)?.let {
             t.path = "už bola"
             return it
         }
         if (!isLocked(service)) return null
         // 3) Bez dotyku: systém ukáže klávesnicu sám (funguje aj pri zakrytom senzore priblíženia).
+        clearGuard(service, t) // ochrana sa môže objaviť neskoro
+        if (!isLocked(service)) return null
         if (BouncerActivity.start(service)) {
-            findBouncer(service, DISMISS_WAIT_MS)?.let {
+            findBouncer(service, DISMISS_WAIT_MS, t)?.let {
                 t.path = "systém"
                 return it
             }
@@ -201,13 +245,138 @@ object Unlock {
         Thread.sleep(700)
         for (slow in listOf(false, true)) {
             if (!isLocked(service)) return null
+            clearGuard(service, t)
+            if (!isLocked(service)) return null
             swipeUp(service, t, slow)
-            findBouncer(service, KEYPAD_WAIT_MS)?.let {
+            findBouncer(service, KEYPAD_WAIT_MS, t)?.let {
                 t.path = if (slow) "potiahnutie 2" else "potiahnutie 1"
                 return it
             }
         }
         return null
+    }
+
+    // ------------------------------------------------------------------
+    // Ochrana pred náhodným dotykom (Samsung „Accidental touch protection“)
+    // ------------------------------------------------------------------
+
+    /** Uzol patrí ochrane: id obsahuje „unintentional_“ alebo končí na locker_img_view / locker_image_ring. */
+    private fun isGuardId(id: String?): Boolean {
+        val s = id?.substringAfter(":id/") ?: return false
+        return s.contains("unintentional_") || s.endsWith("locker_img_view") || s.endsWith("locker_image_ring")
+    }
+
+    private fun guardNodes(service: AccessibilityService): List<AccessibilityNodeInfo> =
+        systemUiNodes(service).filter { it.isVisibleToUser && isGuardId(it.viewIdResourceName) }
+
+    private fun idEnds(n: AccessibilityNodeInfo, suffix: String): Boolean =
+        n.viewIdResourceName?.substringAfter(":id/")?.endsWith(suffix) == true
+
+    /**
+     * Ak je na obrazovke ochrana pred náhodným dotykom, vytiahne zámok z kruhu (najviac [GUARD_TRIES] ťahov, každý
+     * ďalší iným smerom, dlhší a pomalší). True = ochrana tam nie je (alebo zmizla). Nie je to pokus o PIN.
+     */
+    private fun clearGuard(service: AccessibilityService, t: Trace): Boolean {
+        keepAwake(service, t)
+        var nodes = guardNodes(service)
+        if (nodes.isEmpty()) return true
+        t.guardSeen = true
+        for (i in 0 until GUARD_TRIES) {
+            if (t.drags >= GUARD_TOTAL) break
+            if (!isLocked(service)) return true
+            val status = dragLock(service, nodes, i)
+            t.drags++
+            t.guardLog.add(status)
+            val end = SystemClock.uptimeMillis() + GUARD_WAIT_MS
+            while (true) {
+                Thread.sleep(POLL_MS)
+                keepAwake(service, t)
+                nodes = guardNodes(service)
+                if (nodes.isEmpty()) {
+                    t.guard = "ťah ${i + 1}/$GUARD_TRIES $status"
+                    Thread.sleep(300) // zamknutá obrazovka sa po ochrane ešte vykresľuje
+                    return true
+                }
+                if (SystemClock.uptimeMillis() >= end) break
+            }
+        }
+        t.guard = "neodstránená"
+        return false
+    }
+
+    /**
+     * Jeden ťah: stlačiť stred ikony zámku (locker_img_view, inak unintentional_locker_img) a v JEDNOM súvislom ťahu ho
+     * vytiahnuť von z kruhu (locker_image_ring). Vzdialenosť = max(polomer kruhu × 1,8; 35 % šírky obrazovky) × násobok
+     * pokusu. Na začiatku ťahu je krátke chvenie na mieste (≈ podržanie prsta), potom priamka von.
+     */
+    private fun dragLock(service: AccessibilityService, nodes: List<AccessibilityNodeInfo>, attempt: Int): String {
+        val i = attempt.coerceIn(0, GUARD_DIRS.size - 1)
+        val iconNode = nodes.firstOrNull { idEnds(it, "locker_img_view") && !Nodes.bounds(it).isEmpty }
+            ?: nodes.filter { idEnds(it, "unintentional_locker_img") && !Nodes.bounds(it).isEmpty }
+                .minByOrNull { Nodes.bounds(it).width() * Nodes.bounds(it).height() }
+        val ringNode = nodes.firstOrNull { idEnds(it, "locker_image_ring") && !Nodes.bounds(it).isEmpty }
+        val icon = iconNode?.let { Nodes.bounds(it) }
+        val ring = ringNode?.let { Nodes.bounds(it) }
+        val c = icon ?: ring ?: return "bez ikony"
+        val cx = c.exactCenterX()
+        val cy = c.exactCenterY()
+        val size = Nodes.screenSize(service)
+        val radius = if (ring != null) maxOf(ring.width(), ring.height()) / 2f else maxOf(c.width(), c.height()).toFloat()
+        val dist = maxOf(radius * 1.8f, size.x * 0.35f) * GUARD_REACH[i]
+        val dx = GUARD_DIRS[i][0]
+        val dy = GUARD_DIRS[i][1]
+        val maxX = (size.x - 4).coerceAtLeast(5).toFloat()
+        val maxY = (size.y - 4).coerceAtLeast(5).toFloat()
+        val sx = cx.coerceIn(4f, maxX)
+        val sy = cy.coerceIn(4f, maxY)
+        val tx = (sx + dx * dist).coerceIn(4f, maxX)
+        val ty = (sy + dy * dist).coerceIn(4f, maxY)
+        val path = Path().apply {
+            moveTo(sx, sy)
+            // Chvenie ±4 px na mieste: ≈ 12 % trvania ťahu prst stojí na ikone (čas sa delí podľa dĺžky dráhy).
+            val wiggles = (dist * 0.12f / 8f).toInt().coerceIn(2, 12)
+            for (k in 0 until wiggles) {
+                val ox = if (k % 2 == 0) 4f else -4f
+                lineTo((sx + ox).coerceIn(4f, maxX), sy)
+            }
+            lineTo(sx, sy)
+            lineTo(tx, ty)
+        }
+        return gesture(service, path, GUARD_MS[i])
+    }
+
+    // ------------------------------------------------------------------
+    // Obrazovka počas odomykania
+    // ------------------------------------------------------------------
+
+    @Suppress("DEPRECATION")
+    private fun holdScreen(ctx: Context): PowerManager.WakeLock? = try {
+        ctx.getSystemService(PowerManager::class.java).newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "nahravac:odomykanie",
+        ).apply {
+            setReferenceCounted(false)
+            acquire(HOLD_MS)
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Keď obrazovka počas odomykania zhasla: nový zámok s rozsvietením, inak priehľadná aktivita [WakeActivity]. */
+    private fun keepAwake(ctx: Context, t: Trace) {
+        val pm = ctx.getSystemService(PowerManager::class.java)
+        if (pm.isInteractive) return
+        t.rewakes++
+        release(t.screen)
+        t.screen = holdScreen(ctx)
+        if (waitInteractive(pm, 1_500L)) return
+        try {
+            ctx.startActivity(
+                Intent(ctx, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            )
+        } catch (e: Exception) {
+        }
+        waitInteractive(pm, 3_000L)
     }
 
     private fun waitSystemUi(service: AccessibilityService, ms: Long): Boolean {
@@ -230,11 +399,12 @@ object Unlock {
     }
 
     /** Čaká najviac [ms] na klávesnicu, pole hesla alebo vzor v oknách SystemUI (zakaždým čerstvé uzly). */
-    private fun findBouncer(service: AccessibilityService, ms: Long): Bouncer? {
+    private fun findBouncer(service: AccessibilityService, ms: Long, t: Trace): Bouncer? {
         val end = SystemClock.uptimeMillis() + ms
         // Pole hesla bez klávesnice musí vydržať aspoň 1 s (pri PIN sa klávesnica môže ešte len rozbaľovať).
         var fieldSince = 0L
         while (true) {
+            keepAwake(service, t)
             val nodes = systemUiNodes(service)
             if (nodes.any { isPatternNode(it) }) return Bouncer.Pattern
             val keys = HashMap<Int, AccessibilityNodeInfo>()
@@ -431,9 +601,18 @@ object Unlock {
         sb.append("; id: ").append(if (ids.isEmpty()) "-" else ids.joinToString(","))
         sb.append("; cesta: ").append(t.path)
         sb.append("; gestá: ").append(if (t.gestures.isEmpty()) "-" else t.gestures.joinToString(","))
+        sb.append("; ochrana: ").append(
+            when {
+                !t.guardSeen -> "nie"
+                t.guard == "neodstránená" -> "áno, neodstránená (ťahy " + t.guardLog.joinToString(",") + ")"
+                else -> "áno, " + t.guard
+            }
+        )
+        if (t.guardSeen && guardNodes(service).isNotEmpty()) sb.append(", stále na obrazovke")
         sb.append("; dismiss: ").append(BouncerActivity.state)
         sb.append("; priblíženie: ").append(proximity(service))
         sb.append("; obrazovka ").append(if (pm.isInteractive) "zap" else "vyp")
+        if (t.rewakes > 0) sb.append(" (znova rozsvietená ${t.rewakes}×)")
         sb.append(", zamknuté ").append(if (isLocked(service)) "áno" else "nie")
         return sb.toString()
     }
