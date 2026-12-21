@@ -293,7 +293,7 @@ class Replayer(
     fun submitTest(url: String, caption: String, account: String, dry: Boolean, link: String? = null): Boolean = startThread {
         val acct = account.trim().removePrefix("@")
         val r = if (link != null) {
-            submitLink("test", url, link, dry, "test", "youtube", acct)
+            submitLink("test", url, link, dry, "test", if ("tiktok.com" in link) "tiktok" else if ("instagram.com" in link) "instagram" else "youtube", acct)
         } else {
             submitCampaign("test", acct, url, caption, acct, 1, dry)
         }
@@ -712,11 +712,38 @@ class Replayer(
             val ep = item.episode
             val acct = ep.channel.tiktok.ifEmpty { ep.channel.name }.trim().removePrefix("@")
             val url = ep.campaignUrl ?: continue
-            val r = submitCampaign(ep.key, ep.channel.slug, url, item.caption, acct, CAMPAIGN_ATTEMPTS, false)
+            val r = submitTiktok(ep.key, ep.channel.slug, url, item.caption, acct)
             if (stopped) return
             overlay.show("Kampaň: ${ep.channel.name} – ${if (r.ok) "odoslané" else "zlyhalo: ${r.reason}"}", stopButton())
             sleepStoppable(2_000)
         }
+    }
+
+    /**
+     * TikTok: Content Rewards od decembra nové príspevky v dialógu neukazuje, preto sa odkaz nájde na verejnej
+     * stránke účtu (embed) a vloží do poľa ako pri YouTube. Hľadá sa najviac [CAMPAIGN_ATTEMPTS] ráz po 60 s.
+     */
+    private fun submitTiktok(key: String, channel: String, url: String, caption: String, acct: String): SubmitResult {
+        val id = "$key#tiktok"
+        var link: String? = null
+        for (attempt in 1..CAMPAIGN_ATTEMPTS) {
+            if (stopped) break
+            link = try {
+                Repo.findTiktokVideo(acct, caption)
+            } catch (e: Exception) {
+                clog("$channel: TikTok embed zlyhal: ${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+            if (link != null || attempt == CAMPAIGN_ATTEMPTS) break
+            overlay.show("Kampaň: $channel – video ešte nie je na profile, čakám 60 s ($attempt/$CAMPAIGN_ATTEMPTS)…", stopButton())
+            sleepStoppable(CAMPAIGN_RETRY_WAIT_MS)
+        }
+        if (link == null) {
+            val r = fail(if (stopped) "zastavené" else "odkaz na TikTok video sa na profile nenašiel")
+            Diag.appendSubmitted(service, key, channel, url, false, r.reason, false, id, "tiktok")
+            return r
+        }
+        return submitLink(key, url, link, false, id, "tiktok", channel)
     }
 
     /**
@@ -1054,6 +1081,7 @@ class Replayer(
     // ------------------------------------------------------------------
 
     private val YT_SHORT_PREFIX = "https://www.youtube.com/shorts/"
+    private val LINK_PREFIXES = listOf(YT_SHORT_PREFIX, "https://www.tiktok.com/@", "https://www.instagram.com/reel/")
     private val SIGNAL_TEXT = "Posted within the last 30 minutes"
     private val STATIC_TEXTS = listOf("Choose clips", "No new clips yet", "Submit clip", SIGNAL_TEXT, "read the requirements", "can't be submitted")
 
@@ -1081,9 +1109,9 @@ class Replayer(
         clickedSubmit = false
         val r = when {
             !url.startsWith(CAMPAIGN_PREFIX) -> fail("adresa kampane nie je povolená")
-            !link.startsWith(YT_SHORT_PREFIX) -> fail("odkaz nie je YouTube Short")
+            LINK_PREFIXES.none { link.startsWith(it) } -> fail("odkaz nie je YouTube Short, TikTok video ani Instagram reel")
             else -> try {
-                clog("$label: youtube $link${if (dry) " (dry)" else ""}")
+                clog("$label: $platform $link${if (dry) " (dry)" else ""}")
                 submitLinkOnce(label, url, link, dry)
             } catch (e: Exception) {
                 fail("chyba: ${e.javaClass.simpleName}: ${e.message ?: ""}", clicked = clickedSubmit)

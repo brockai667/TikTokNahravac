@@ -278,6 +278,33 @@ object Repo {
         return null
     }
 
+    /**
+     * Odkaz na TikTok video z verejnej stránky https://www.tiktok.com/embed/@účet: jedno z dvoch najnovších videí,
+     * ktorého popis (po normalizácii medzier) začína prvými 40 znakmi [caption]. Nenájdené = null. Volať mimo hlavného vlákna.
+     */
+    fun findTiktokVideo(account: String, caption: String): String? {
+        val acct = account.trim().removePrefix("@")
+        if (!Regex("[A-Za-z0-9._]{2,30}").matches(acct)) return null
+        val ws = Regex("[\\s\\u00A0]+")
+        var prefix = caption.replace(ws, " ").trim().take(40)
+        if (prefix.isNotEmpty() && prefix.last().isHighSurrogate()) prefix = prefix.dropLast(1)
+        if (prefix.isEmpty()) return null
+        val body = httpGet("https://www.tiktok.com/embed/@$acct")
+        val re = Regex("\"id\":\"(\\d{15,22})\"[^{}]{0,400}?\"desc\":\"((?:[^\"\\\\]|\\\\.)*)\"")
+        val seen = LinkedHashMap<String, String>()
+        for (m in re.findAll(body)) {
+            val desc = try {
+                JSONObject("{\"d\":\"" + m.groupValues[2] + "\"}").getString("d")
+            } catch (e: Exception) {
+                continue
+            }
+            if (m.groupValues[1] !in seen) seen[m.groupValues[1]] = desc.replace(ws, " ").trim()
+            if (seen.size >= 2) break
+        }
+        val hit = seen.entries.firstOrNull { it.value.startsWith(prefix) } ?: return null
+        return "https://www.tiktok.com/@$acct/video/${hit.key}"
+    }
+
     private fun httpGet(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
