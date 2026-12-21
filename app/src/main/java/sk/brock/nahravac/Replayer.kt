@@ -292,7 +292,9 @@ class Replayer(
     /** Skúška odoslania do kampane (adb SUBMIT_TEST): 1 pokus, bez čakania 60 s; po skončení domček. */
     fun submitTest(url: String, caption: String, account: String, dry: Boolean, link: String? = null): Boolean = startThread {
         val acct = account.trim().removePrefix("@")
-        val r = if (link != null) {
+        val r = if (link == "instagram") {
+            submitInstagram(Submit("test", "instagram", acct, caption, null, null, url, null), dry)
+        } else if (link != null) {
             submitLink("test", url, link, dry, "test", if ("tiktok.com" in link) "tiktok" else if ("instagram.com" in link) "instagram" else "youtube", acct)
         } else {
             submitCampaign("test", acct, url, caption, acct, 1, dry)
@@ -335,7 +337,7 @@ class Replayer(
     }
 
     private fun submitOne(s: Submit): SubmitResult = when (s.platform) {
-        "instagram" -> submitCampaign(s.id, s.account.removePrefix("@"), s.campaignUrl, s.caption, s.account, 1, false, s.id, "instagram")
+        "instagram" -> submitInstagram(s)
         "youtube" -> submitYoutube(s)
         else -> fail("neznáma platforma: ${s.platform}")
     }
@@ -1081,6 +1083,11 @@ class Replayer(
     // ------------------------------------------------------------------
 
     private val YT_SHORT_PREFIX = "https://www.youtube.com/shorts/"
+    private val IG_REEL_LINK = Regex("https://www\\.instagram\\.com/reel/[A-Za-z0-9_-]{5,40}/?")
+
+    /** Odkaz, ktorý [submitLinkOnce] prečítal z poľa po vložení zo schránky (do logu). */
+    @Volatile
+    private var pastedLink = ""
     private val LINK_PREFIXES = listOf(YT_SHORT_PREFIX, "https://www.tiktok.com/@", "https://www.instagram.com/reel/")
     private val SIGNAL_TEXT = "Posted within the last 30 minutes"
     private val STATIC_TEXTS = listOf("Choose clips", "No new clips yet", "Submit clip", SIGNAL_TEXT, "read the requirements", "can't be submitted")
@@ -1163,7 +1170,7 @@ class Replayer(
     }
 
     /** Jeden pokus o odoslanie odkazu YouTube podľa postupu b) až g). */
-    private fun submitLinkOnce(label: String, url: String, link: String, dry: Boolean): SubmitResult {
+    private fun submitLinkOnce(label: String, url: String, linkIn: String?, dry: Boolean): SubmitResult {
         openCampaignDialog(label, url)?.let { return it }
 
         // dialóg je otvorený (Choose clips aj No new clips yet): rozpozná sa podľa CheckBoxu requirements
@@ -1184,6 +1191,28 @@ class Replayer(
         fun freshEdit(): AccessibilityNodeInfo? = dialogEdits(chromeNodes()).singleOrNull()
         val before = linkState("")
         clog("$label: signál pred vložením=${before.second}")
+        // [linkIn] == null: odkaz je v schránke (Instagram) – vloží sa, prečíta z poľa a očistí od parametrov
+        val link = linkIn ?: run {
+            val p0 = freshEdit() ?: return ytFail("pole na odkaz sa nenašlo alebo ich je viac")
+            try {
+                p0.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                p0.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } catch (e: Exception) {
+            }
+            sleepStoppable(700)
+            val p1 = freshEdit() ?: return ytFail("pole na odkaz sa nenašlo alebo ich je viac")
+            try {
+                p1.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (e: Exception) {
+            }
+            sleepStoppable(1_500)
+            val raw = freshEdit()?.let { Nodes.ownText(it) }?.let { norm(it) } ?: ""
+            val clean = raw.substringBefore('?')
+            if (!IG_REEL_LINK.matches(clean)) return ytFail("zo schránky neprišiel odkaz na reel (v poli: ${raw.take(50)})")
+            pastedLink = clean
+            clog("$label: zo schránky $clean")
+            clean
+        }
         val edit = freshEdit() ?: return ytFail("pole na odkaz sa nenašlo alebo ich je viac")
         setText(edit, link)
         sleepStoppable(1_500)
@@ -2433,11 +2462,9 @@ class Replayer(
         }
     }
 
-    private fun postInstagram(ep: Episode, uri: Uri, dry: Boolean): SubmitResult {
-        val t = PhonePosts.target(ep) ?: return pfail("sada nemá cieľ")
-        val user = t.igUser
-        val caption = ep.captionFor(PhonePosts.INSTAGRAM)
-        overlay.show("Instagram: ${ep.channel.name} – kontrolujem účet…", stopButton())
+    /** Spustí Instagram, prepne na účet [user] a otvorí jeho profil; null = hotovo, inak zlyhanie. */
+    private fun igSwitch(user: String, name: String): SubmitResult? {
+        overlay.show("Instagram: $name – kontrolujem účet…", stopButton())
         if (!launchApp(IG)) return pfail("Instagram sa nespustil")
         val tab = pollApp(IG, 30_000L) { byId(it, "profile_tab") }
         if (tab == null) {
@@ -2492,6 +2519,116 @@ class Replayer(
             logScreen("ig", IG)
             return pfail("Instagram: po prepnutí nie je aktívny účet $user")
         }
+        return null
+    }
+
+    /**
+     * Na účte [user] otvorí najnovší reel, overí autora a začiatok popisu a cez Share → Copy link dá odkaz do schránky.
+     * null = odkaz je v schránke, inak dôvod zlyhania. Nič neuverejňuje ani nemení.
+     */
+    private fun igCopyReelLink(user: String, caption: String): String? {
+        igSwitch(user, user)?.let { return it.reason }
+        overlay.show("Instagram: $user – hľadám odkaz na reel…", stopButton())
+        val reels = pollApp(IG, 8_000L) { nodes ->
+            nodes.firstOrNull { n ->
+                onScreen(n) && n.viewIdResourceName?.endsWith("profile_tab_icon_view") == true && labels(n).any { it.trim().equals("Reels", ignoreCase = true) }
+            }
+        }
+        if (reels == null) {
+            logScreen("ig reels", IG)
+            return "Instagram: karta Reels sa nenašla"
+        }
+        tap(reels)
+        sleepStoppable(3_000)
+        val first = pollApp(IG, 10_000L) { nodes ->
+            nodes.filter { it.viewIdResourceName?.endsWith("preview_clip_thumbnail") == true && onScreen(it) }
+                .minWithOrNull(compareBy({ Nodes.bounds(it).top }, { Nodes.bounds(it).left }))
+        }
+        if (first == null) {
+            logScreen("ig reels", IG)
+            return "Instagram: v karte Reels nie je žiadny reel"
+        }
+        tap(first)
+        val share = pollApp(IG, 12_000L) { byId(it, "direct_share_button") }
+        if (share == null) {
+            logScreen("ig reel", IG)
+            back()
+            return "Instagram: reel sa neotvoril"
+        }
+        sleepStoppable(1_000)
+        val wanted = norm(caption)
+        val viewer = appNodes(IG)
+        val authorOk = byId(viewer, "clips_author_username")?.let { n -> labels(n).any { it.trim().equals(user, ignoreCase = true) } } == true
+        val captionOk = viewer.any { n ->
+            onScreen(n) && labels(n).any { l ->
+                val shown = norm(l).trimEnd('…', '.', ' ')
+                shown.length >= 10 && (wanted.startsWith(shown) || shown.startsWith(wanted.take(40)))
+            }
+        }
+        if (!authorOk || !captionOk) {
+            logScreen("ig reel", IG)
+            back()
+            return "Instagram: najnovší reel nie je ten náš (autor=$authorOk, popis=$captionOk)"
+        }
+        val share2 = byId(appNodes(IG), "direct_share_button") ?: share
+        tap(share2)
+        val story = pollApp(IG, 8_000L) { has(it, "Add to story") }
+        if (story == null) {
+            logScreen("ig share", IG)
+            back()
+            back()
+            return "Instagram: okno zdieľania sa neotvorilo"
+        }
+        val size = Nodes.screenSize(service)
+        val y = Nodes.bounds(story).exactCenterY()
+        fun copyNode(): AccessibilityNodeInfo? {
+            val hits = appNodes(IG).filter { n ->
+                val r = Nodes.bounds(n)
+                onScreen(n) && r.left >= 0 && r.right <= size.x && labels(n).any { it.trim().equals("Copy link", ignoreCase = true) }
+            }
+            return hits.firstOrNull { it.isClickable } ?: hits.firstOrNull()
+        }
+        var copy = copyNode()
+        for (i in 1..3) {
+            if (copy != null || stopped) break
+            swipe(size.x * 0.88f, y, size.x * 0.14f, y, 400)
+            sleepStoppable(1_200)
+            copy = copyNode()
+        }
+        if (copy == null) {
+            logScreen("ig share", IG)
+            back()
+            back()
+            return "Instagram: Copy link sa nenašlo"
+        }
+        if (!copy.isClickable) click(copy) else tap(copy)
+        sleepStoppable(2_000)
+        return null
+    }
+
+    /** Instagram: odkaz na reel sa skopíruje v appke a vloží do poľa kampane (Content Rewards reely v dialógu neukazuje). */
+    private fun submitInstagram(s: Submit, dry: Boolean = false): SubmitResult {
+        val user = s.account.removePrefix("@")
+        clickedSubmit = false
+        pastedLink = ""
+        val r = if (!s.campaignUrl.startsWith(CAMPAIGN_PREFIX)) fail("adresa kampane nie je povolená") else try {
+            Nodes.copyToClipboard(service, "")
+            val err = igCopyReelLink(user, s.caption)
+            if (err != null) fail(err) else submitLinkOnce(s.id, s.campaignUrl, null, dry)
+        } catch (e: Exception) {
+            fail("chyba: ${e.javaClass.simpleName}: ${e.message ?: ""}", clicked = clickedSubmit)
+        }
+        clog("${s.id}: instagram $pastedLink výsledok ok=${r.ok} ${r.reason}")
+        Diag.appendSubmitted(service, s.id, user, s.campaignUrl, r.ok, r.reason, dry, s.id, "instagram", pastedLink)
+        return r
+    }
+
+    private fun postInstagram(ep: Episode, uri: Uri, dry: Boolean): SubmitResult {
+        val t = PhonePosts.target(ep) ?: return pfail("sada nemá cieľ")
+        val user = t.igUser
+        val caption = ep.captionFor(PhonePosts.INSTAGRAM)
+        igSwitch(user, ep.channel.name)?.let { return it }
+        val size = Nodes.screenSize(service)
 
         overlay.show("Instagram: ${ep.channel.name} – otváram editor…", stopButton())
         val send = Intent(Intent.ACTION_SEND)
