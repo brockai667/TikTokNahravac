@@ -244,6 +244,7 @@ class Replayer(
             failed.clear()
             for (item in queue) {
                 if (stopped) break@round
+                Diag.lastReason = ""
                 val outcome = if (item.phoneOnly) Outcome.DONE else try {
                     runItem(item)
                 } catch (e: Exception) {
@@ -258,10 +259,18 @@ class Replayer(
                 when (outcome) {
                     Outcome.DONE -> {
                         okCount++
+                        if (!item.phoneOnly) PhonePosts.countFree(service, item.episode, PhonePosts.TIKTOK)
                         if (!item.phoneOnly && !item.episode.campaignUrl.isNullOrBlank()) forCampaign.add(item)
                     }
-                    Outcome.UNSURE -> unsure.add(item)
-                    Outcome.SKIPPED -> failed.add(item)
+                    Outcome.UNSURE -> {
+                        unsure.add(item)
+                        PhonePosts.countFree(service, item.episode, PhonePosts.TIKTOK)
+                        tiktokFailed(item.episode, true)
+                    }
+                    Outcome.SKIPPED -> {
+                        failed.add(item)
+                        tiktokFailed(item.episode, false)
+                    }
                     Outcome.STOPPED -> break@round
                 }
                 // Potom ten istý diel z mobilu na YouTube a Instagram (len v 1. kole; každá platforma si pamätá svoj stav).
@@ -289,6 +298,12 @@ class Replayer(
         }
     }
 
+    /** Diel, ktorý na TikToku nevyšiel, zapíše do posted.jsonl aj s dôvodom ([Diag.lastReason]); [sent] = na Uverejniť sa už ťuklo. */
+    private fun tiktokFailed(ep: Episode, sent: Boolean) {
+        val why = Diag.lastReason.ifEmpty { "TikTok sa nespustil" }
+        Diag.appendPhonePost(service, ep, PhonePosts.TIKTOK, false, if (sent) "odoslané, neoverené ($why)" else why, false)
+    }
+
     /** Skúška odoslania do kampane (adb SUBMIT_TEST): 1 pokus, bez čakania 60 s; po skončení domček. */
     fun submitTest(url: String, caption: String, account: String, dry: Boolean, link: String? = null): Boolean = startThread {
         val acct = account.trim().removePrefix("@")
@@ -305,7 +320,7 @@ class Replayer(
     }
 
     /**
-     * Odošle Instagram/YouTube príspevky (vyšli cez Buffer) do ich kampaní, jeden po druhom; po skončení domček.
+     * Odošle čakajúce príspevky ([AutoRun.dueSubmits]) do ich kampaní, jeden po druhom; po skončení domček.
      * Úspech = hotové; neúspech = pokus +1, po kliknutí na Submit rovno maximum (neklikať dvakrát).
      */
     fun runSubmits(subs: List<Submit>): Boolean {
@@ -339,6 +354,8 @@ class Replayer(
     private fun submitOne(s: Submit): SubmitResult = when (s.platform) {
         "instagram" -> submitInstagram(s)
         "youtube" -> submitYoutube(s)
+        // Druhá šanca po [submitCampaigns]: odkaz sa hľadá raz, ďalší pokus spraví ďalšia kontrola.
+        "tiktok" -> submitTiktok(s.id.removeSuffix("#tiktok"), s.id.substringBefore('#'), s.campaignUrl, s.caption, s.account, 1)
         else -> fail("neznáma platforma: ${s.platform}")
     }
 
@@ -705,8 +722,19 @@ class Replayer(
         return SubmitResult(false, reason, retry, clicked)
     }
 
-    /** Po 60 s (Content Rewards musí príspevok zbadať) odošle každú položku do jej kampane; výsledok ide do submitted.jsonl. */
-    private fun submitCampaigns(items: List<Item>) {
+    /**
+     * Po 60 s (Content Rewards musí príspevok zbadať) odošle každú položku do jej kampane; výsledok ide do submitted.jsonl.
+     * Zavretá kampaň sa vynechá. Čo sa nepodarí, skúsia ďalšie kontroly cez lokálny záznam ([PhonePosts.addLocalSubmit]).
+     */
+    private fun submitCampaigns(all: List<Item>) {
+        val items = all.filter { item ->
+            val ep = item.episode
+            val url = ep.campaignUrl ?: return@filter false
+            val closed = Repo.campaignOpen(url) == false
+            if (closed) AutoRun.noteClosed(service, PhonePosts.key(ep, PhonePosts.TIKTOK), ep.channel.slug, url, PhonePosts.TIKTOK)
+            !closed
+        }
+        if (items.isEmpty()) return
         overlay.show("Kampaň: čakám 60 s, kým Content Rewards zbadá príspevky…", stopButton())
         sleepStoppable(CAMPAIGN_FIRST_WAIT_MS)
         for (item in items) {
@@ -715,6 +743,10 @@ class Replayer(
             val acct = ep.channel.tiktok.ifEmpty { ep.channel.name }.trim().removePrefix("@")
             val url = ep.campaignUrl ?: continue
             val r = submitTiktok(ep.key, ep.channel.slug, url, item.caption, acct)
+            // Ten istý odkaz má aj lokálny záznam: odoslaný (alebo po kliknutí na Submit) sa už neskúša.
+            val id = PhonePosts.key(ep, PhonePosts.TIKTOK)
+            if (r.ok) Store.setSubmitDone(service, id)
+            else if (r.clicked) Store.setSubmitTries(service, id, AutoRun.MAX_SUBMIT_TRIES)
             if (stopped) return
             overlay.show("Kampaň: ${ep.channel.name} – ${if (r.ok) "odoslané" else "zlyhalo: ${r.reason}"}", stopButton())
             sleepStoppable(2_000)
@@ -723,12 +755,12 @@ class Replayer(
 
     /**
      * TikTok: Content Rewards od decembra nové príspevky v dialógu neukazuje, preto sa odkaz nájde na verejnej
-     * stránke účtu (embed) a vloží do poľa ako pri YouTube. Hľadá sa najviac [CAMPAIGN_ATTEMPTS] ráz po 60 s.
+     * stránke účtu (embed) a vloží do poľa ako pri YouTube. Hľadá sa najviac [attempts] ráz po 60 s.
      */
-    private fun submitTiktok(key: String, channel: String, url: String, caption: String, acct: String): SubmitResult {
+    private fun submitTiktok(key: String, channel: String, url: String, caption: String, acct: String, attempts: Int = CAMPAIGN_ATTEMPTS): SubmitResult {
         val id = "$key#tiktok"
         var link: String? = null
-        for (attempt in 1..CAMPAIGN_ATTEMPTS) {
+        for (attempt in 1..attempts) {
             if (stopped) break
             link = try {
                 Repo.findTiktokVideo(acct, caption)
@@ -736,8 +768,8 @@ class Replayer(
                 clog("$channel: TikTok embed zlyhal: ${e.javaClass.simpleName}: ${e.message}")
                 null
             }
-            if (link != null || attempt == CAMPAIGN_ATTEMPTS) break
-            overlay.show("Kampaň: $channel – video ešte nie je na profile, čakám 60 s ($attempt/$CAMPAIGN_ATTEMPTS)…", stopButton())
+            if (link != null || attempt == attempts) break
+            overlay.show("Kampaň: $channel – video ešte nie je na profile, čakám 60 s ($attempt/$attempts)…", stopButton())
             sleepStoppable(CAMPAIGN_RETRY_WAIT_MS)
         }
         if (link == null) {
@@ -1346,6 +1378,8 @@ class Replayer(
             if (result == StepResult.OK) {
                 result = act(step, ep.channel, caption)
                 if (result != StepResult.OK) runLog.add("$n: ${result.name}")
+                // Na Uverejniť sa ťuklo, len to systém nepotvrdil: TikTok mohol ťuk prijať, preto sa už nikdy neopakuje.
+                if (step.type == StepType.POST && result == StepResult.FAILED) result = StepResult.OK
             }
             if (result != StepResult.OK) {
                 if (stopped) return Outcome.STOPPED
@@ -1358,6 +1392,7 @@ class Replayer(
                 // Po ťuku na Uverejniť sa kanál už nikdy neopakuje (ani po Stop, ani v ďalšom pokuse či behu):
                 // pomalé uverejnenie by inak poslalo video dvakrát.
                 Store.setDone(service, ep.key, true)
+                PhonePosts.addLocalSubmit(service, ep, PhonePosts.TIKTOK)
                 var posted = confirmPosted(step)
                 if (!posted && !stopped) {
                     // Uverejniť stále svieti: druhý ťuk by pri pomalom nahrávaní poslal video dvakrát (23. 11.),
@@ -1846,6 +1881,13 @@ class Replayer(
     @Volatile
     private var phoneClicked = false
 
+    /** Tesne pred ťukom na konečné Upload/Share: diel sa hneď zapíše ako hotový a jeho odkaz čaká na kampaň, aj keby beh vzápätí spadol. */
+    private fun phoneSent(ep: Episode, platform: String) {
+        phoneClicked = true
+        Store.setPostDone(service, PhonePosts.key(ep, platform))
+        PhonePosts.addLocalSubmit(service, ep, platform)
+    }
+
     private fun pfail(reason: String, clicked: Boolean = false): SubmitResult {
         plog("zlyhalo: $reason")
         return SubmitResult(false, reason, false, clicked)
@@ -2021,6 +2063,7 @@ class Replayer(
             if (sent) {
                 Store.setPostDone(service, key)
                 PhonePosts.addLocalSubmit(service, ep, platform)
+                PhonePosts.countFree(service, ep, platform)
             }
             overlay.show("$platform: ${ep.channel.name} – ${if (r.ok) "nahrané" else if (sent) "odoslané, neoverené" else "zlyhalo: ${r.reason}"}", stopButton())
             goHome()
@@ -2059,6 +2102,7 @@ class Replayer(
         if (ep != null && !dry && url.isNullOrBlank() && (r.ok || r.clicked || phoneClicked)) {
             Store.setPostDone(service, PhonePosts.key(ep, platform))
             PhonePosts.addLocalSubmit(service, ep, platform)
+            PhonePosts.countFree(service, ep, platform)
         }
         Log.i(RunAllReceiver.TAG, "UPLOAD_TEST: $platform $set dry=$dry ok=${r.ok} ${r.reason}")
         overlay.show("Nahratie (skúška${if (dry) ", dry" else ""}): $platform – ${if (r.ok) "OK" else "zlyhalo"} – ${r.reason}")
@@ -2133,11 +2177,22 @@ class Replayer(
     private fun ytSwitchChannel(name: String): SubmitResult? {
         if (!launchApp(YT)) return pfail("YouTube sa nespustil")
         val size = Nodes.screenSize(service)
+        fun findYou(): AccessibilityNodeInfo? = pollApp(YT, 25_000L) { nodes ->
+            val m = nodes.filter { n -> onScreen(n) && labels(n).any { it.trim().equals("You", ignoreCase = true) } }
+            m.firstOrNull { Nodes.bounds(it).top > size.y * 0.6 } ?: m.firstOrNull()
+        }
+        var restarted = false
         for (attempt in 1..3) {
             if (stopped) return pfail("zastavené")
-            val you = pollApp(YT, 25_000L) { nodes ->
-                val m = nodes.filter { n -> onScreen(n) && labels(n).any { it.trim().equals("You", ignoreCase = true) } }
-                m.firstOrNull { Nodes.bounds(it).top > size.y * 0.6 } ?: m.firstOrNull()
+            var you = findYou()
+            if (you == null && !restarted && !stopped) {
+                // 20.–22. 12. sa karta You osemkrát nenašla a neskorší beh vždy prešiel: appka sa raz spustí znova.
+                restarted = true
+                logScreen("yt", YT)
+                plog("yt: karta You sa nenašla, spúšťam YouTube znova")
+                goHome()
+                if (!launchApp(YT)) return pfail("YouTube sa nespustil")
+                you = findYou()
             }
             if (you == null) {
                 logScreen("yt", YT)
@@ -2416,7 +2471,7 @@ class Replayer(
         }
 
         overlay.show("YouTube: ${ep.channel.name} – nahrávam…", stopButton())
-        phoneClicked = true
+        phoneSent(ep, PhonePosts.YOUTUBE)
         tap(upload)
         val start = SystemClock.uptimeMillis()
         var shot = false
@@ -2457,7 +2512,7 @@ class Replayer(
                 sleepStoppable(1_000)
                 return
             }
-            if (has(nodes, "New reel") == null && has(nodes, "Save draft") == null && byId(nodes, "clips_right_action_button") == null && byId(nodes, "share_button") == null) return
+            if (has(nodes, "New reel") == null && has(nodes, "Save draft") == null && byId(nodes, "clips_right_action_button") == null && byId(nodes, "/share_button") == null) return
             back(1_200)
         }
     }
@@ -2710,15 +2765,19 @@ class Replayer(
             return true
         }
         fun isLbl(n: AccessibilityNodeInfo, l: String) = labels(n).any { it.trim().equals(l, ignoreCase = true) }
+        // Konečné Share má id presne „share_button“; „direct_share_button“ (poslať priateľovi) je pri každom reeli vo feede.
         fun shareBtn(nodes: List<AccessibilityNodeInfo>) =
-            nodes.firstOrNull { n -> onScreen(n) && !n.isEditable && isLbl(n, "Share") && (n.viewIdResourceName?.endsWith("share_button") == true || cls(n) == CLS_BUTTON) }
+            nodes.firstOrNull { n ->
+                onScreen(n) && !n.isEditable && isLbl(n, "Share") && n.viewIdResourceName?.endsWith("/direct_share_button") != true &&
+                    (n.viewIdResourceName?.endsWith("share_button") == true || cls(n) == CLS_BUTTON)
+            }
 
         // Tvrdá kontrola pred ďalším krokom
         dlSheet()
-        var share = byId(appNodes(IG), "share_button")
+        var share = byId(appNodes(IG), "/share_button")
         if (share == null) {
             back()
-            share = pollApp(IG, 4_000L) { byId(it, "share_button") }
+            share = pollApp(IG, 4_000L) { byId(it, "/share_button") }
         }
         if (share == null) return bail("kontrola: tlačidlo Share/Next sa nenašlo")
         if (!capOk(appNodes(IG))) return bail("kontrola: popis nesedí")
@@ -2754,7 +2813,7 @@ class Replayer(
         }
 
         overlay.show("Instagram: ${ep.channel.name} – zverejňujem…", stopButton())
-        phoneClicked = true
+        phoneSent(ep, PhonePosts.INSTAGRAM)
         tap(share)
         val start = SystemClock.uptimeMillis()
         var gone = 0   // koľko sekúnd za sebou už na obrazovke nie je žiadne tlačidlo Share
@@ -2762,7 +2821,7 @@ class Replayer(
             sleepStoppable(1_000)
             if (dlSheet()) continue
             val now = appNodes(IG)
-            val noShare = now.isNotEmpty() && byId(now, "share_button") == null && shareBtn(now) == null
+            val noShare = now.isNotEmpty() && byId(now, "/share_button") == null && shareBtn(now) == null
             gone = if (noShare) gone + 1 else 0
             // 23. 11.: „New reel“ môže ostať v texte (napr. lišta nahrávania vo feede), Share zmizne vždy.
             if (noShare && (has(now, "New reel") == null || gone >= 8)) {

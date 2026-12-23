@@ -305,6 +305,96 @@ object Repo {
         return "https://www.tiktok.com/@$acct/video/${hit.key}"
     }
 
+    /** Zapamätaný stav kampane; [until] = dokedy platí (SystemClock.elapsedRealtime). */
+    private class CampaignState(val open: Boolean?, val until: Long)
+
+    private val campaignStates = java.util.concurrent.ConcurrentHashMap<String, CampaignState>()
+
+    /** Stav kampane platí 30 min; keď sa stránka nedala prečítať, skúsi sa znova o 10 min (nech výpadok nezdržuje každý beh). */
+    private const val CAMPAIGN_TTL_MS = 30 * 60_000L
+    private const val CAMPAIGN_RETRY_MS = 10 * 60_000L
+
+    private val CAMPAIGN_URL = Regex("https://contentrewards\\.com/c/campaigns/([0-9a-fA-F-]{36})")
+    private val CAMPAIGN_CLOSED = Regex("paused|closed|ended|complete|archived|cancel|expired|not accepting|exhausted")
+
+    /**
+     * Berie kampaň Content Rewards klipy? Podľa stavu na jej verejnej stránke: true = áno, false = nie (pozastavená,
+     * ukončená…), null = nevedno (iná adresa, neznámy stav, stránka sa nedá prečítať). Volať mimo hlavného vlákna.
+     */
+    fun campaignOpen(url: String?): Boolean? {
+        val id = CAMPAIGN_URL.find(url ?: return null)?.groupValues?.get(1)?.lowercase(Locale.ROOT) ?: return null
+        campaignStates[id]?.takeIf { android.os.SystemClock.elapsedRealtime() < it.until }?.let { return it.open }
+        var open: Boolean? = null
+        var ttl = CAMPAIGN_TTL_MS
+        try {
+            val status = campaignStatus(id)?.trim()?.lowercase(Locale.ROOT)
+            open = when {
+                status == null -> null
+                status == "accepting clips" || status == "active" -> true
+                CAMPAIGN_CLOSED.containsMatchIn(status) -> false
+                else -> null
+            }
+            android.util.Log.i("NahravacRunAll", "kampan ${id.take(8)}: stav ${status ?: "neznámy"} (berie klipy: ${open ?: "nevedno"})")
+        } catch (e: Exception) {
+            ttl = CAMPAIGN_RETRY_MS
+            android.util.Log.w("NahravacRunAll", "kampan ${id.take(8)}: ${e.javaClass.simpleName}: ${e.message}")
+        }
+        campaignStates[id] = CampaignState(open, android.os.SystemClock.elapsedRealtime() + ttl)
+        return open
+    }
+
+    /**
+     * Text stavu kampane [id]: riadok „- Status: …“ z textovej podoby stránky (adresa + ".md", je tam len táto kampaň),
+     * inak prvé pole `status` za jej vlastným `id` v HTML (za ním sú na stránke aj cudzie „Similar live campaigns“).
+     */
+    private fun campaignStatus(id: String): String? {
+        val base = "https://contentrewards.com/c/campaigns/$id"
+        val md = try {
+            httpGet("$base.md")
+        } catch (e: IOException) {
+            // Textová podoba nie je (HTTP 404…): skúsi sa HTML. Keď web neodpovedá vôbec, druhý pokus by len čakal.
+            if (e.message?.startsWith("HTTP ") != true) throw e
+            ""
+        }
+        Regex("(?m)^- Status: *(.+)$").find(md)?.let { return it.groupValues[1] }
+        val html = httpGet(base)
+        val own = Regex("\\\\?\"id\\\\?\":\\\\?\"" + Regex.escape(id) + "\\\\?\"").find(html) ?: return null
+        return Regex("\\\\?\"status\\\\?\":\\\\?\"(?!success)([a-z_]+)").find(html, own.range.last)?.groupValues?.get(1)
+    }
+
+    /** Počty videní najnovších videí z verejného RSS kanála YouTube (najviac 15). Volať mimo hlavného vlákna. */
+    fun youtubeViews(channelId: String): List<VideoViews> {
+        val body = httpGet("https://www.youtube.com/feeds/videos.xml?channel_id=" + java.net.URLEncoder.encode(channelId, "UTF-8"))
+        val idRe = Regex("<yt:videoId>([^<]+)</yt:videoId>")
+        val viewsRe = Regex("<media:statistics views=\"(\\d+)\"")
+        val titleRe = Regex("<title>([^<]*)</title>")
+        return body.split("<entry>").drop(1).mapNotNull { e ->
+            val id = idRe.find(e)?.groupValues?.get(1) ?: return@mapNotNull null
+            val views = viewsRe.find(e)?.groupValues?.get(1)?.toLongOrNull() ?: return@mapNotNull null
+            val title = titleRe.find(e)?.groupValues?.get(1) ?: ""
+            VideoViews(id, android.text.Html.fromHtml(title, android.text.Html.FROM_HTML_MODE_LEGACY).toString(), views)
+        }
+    }
+
+    /** Počty videní najnovších videí z verejnej stránky https://www.tiktok.com/embed/@účet (najviac 10). Volať mimo hlavného vlákna. */
+    fun tiktokViews(account: String): List<VideoViews> {
+        val acct = account.trim().removePrefix("@")
+        if (!Regex("[A-Za-z0-9._]{2,30}").matches(acct)) return emptyList()
+        val body = httpGet("https://www.tiktok.com/embed/@$acct")
+        val re = Regex("\"id\":\"(\\d{15,22})\",\"desc\":\"((?:[^\"\\\\]|\\\\.)*)\"[^{}]*?\"playCount\":(\\d+)")
+        val out = ArrayList<VideoViews>()
+        for (m in re.findAll(body)) {
+            val views = m.groupValues[3].toLongOrNull() ?: continue
+            val desc = try {
+                JSONObject("{\"d\":\"" + m.groupValues[2] + "\"}").getString("d")
+            } catch (e: Exception) {
+                ""
+            }
+            out.add(VideoViews(m.groupValues[1], desc, views))
+        }
+        return out.distinctBy { it.id }
+    }
+
     private fun httpGet(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {

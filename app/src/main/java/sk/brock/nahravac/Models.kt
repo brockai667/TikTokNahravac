@@ -90,3 +90,6 @@ data class Submit(
     val campaignUrl: String,
     val ytChannelId: String?,
 )
+
+/** Počet videní jedného videa z verejnej stránky účtu (riadok vo views.jsonl, pozri [Diag.appendViews]). */
+class VideoViews(val id: String, val title: String, val views: Long)

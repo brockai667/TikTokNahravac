@@ -67,8 +67,14 @@ object Store {
     fun autoTries(ctx: Context, key: String): Int = prefs(ctx).getInt("auto_tries_$key", 0)
 
     fun addAutoTry(ctx: Context, key: String) {
-        prefs(ctx).edit().putInt("auto_tries_$key", autoTries(ctx, key) + 1).apply()
+        prefs(ctx).edit()
+            .putInt("auto_tries_$key", autoTries(ctx, key) + 1)
+            .putLong("auto_try_at_$key", System.currentTimeMillis())
+            .apply()
     }
+
+    /** Čas (ms) posledného samočinného pokusu; 0 = žiadny alebo zo staršej verzie. */
+    fun autoTryAt(ctx: Context, key: String): Long = prefs(ctx).getLong("auto_try_at_$key", 0L)
 
     /** Odoslanie Instagram/YouTube príspevku do kampane: hotovo a počet pokusov (pozri [AutoRun.dueSubmits]). */
     fun isSubmitDone(ctx: Context, id: String): Boolean = prefs(ctx).getBoolean("submit_done_$id", false)
@@ -83,17 +89,48 @@ object Store {
         prefs(ctx).edit().putInt("submit_tries_$id", n).apply()
     }
 
+    /** Dôvod „kampaň neberie klipy“ je už pre odkaz [id] zapísaný (píše sa len raz, pozri [AutoRun.noteClosed]). */
+    fun isSubmitClosed(ctx: Context, id: String): Boolean = prefs(ctx).getBoolean("submit_closed_$id", false)
+
+    fun setSubmitClosed(ctx: Context, id: String) {
+        prefs(ctx).edit().putBoolean("submit_closed_$id", true).apply()
+    }
+
     /** Nahratie dielu z mobilu na YouTube/Instagram (kľúč pozri [PhonePosts.key]): hotovo a počet pokusov. */
     fun isPostDone(ctx: Context, key: String): Boolean = prefs(ctx).getBoolean("post_done_$key", false)
 
+    /** Zápis je hneď na disku (commit): volá sa pred ťukom na Upload/Share a musí prežiť aj pád appky. */
     fun setPostDone(ctx: Context, key: String) {
-        prefs(ctx).edit().putBoolean("post_done_$key", true).apply()
+        prefs(ctx).edit().putBoolean("post_done_$key", true).commit()
     }
 
     fun postTries(ctx: Context, key: String): Int = prefs(ctx).getInt("post_tries_$key", 0)
 
     fun addPostTry(ctx: Context, key: String) {
-        prefs(ctx).edit().putInt("post_tries_$key", postTries(ctx, key) + 1).apply()
+        prefs(ctx).edit()
+            .putInt("post_tries_$key", postTries(ctx, key) + 1)
+            .putLong("post_try_at_$key", System.currentTimeMillis())
+            .apply()
+    }
+
+    /** Čas (ms) posledného pokusu o nahratie z mobilu; 0 = žiadny alebo zo staršej verzie. */
+    fun postTryAt(ctx: Context, key: String): Long = prefs(ctx).getLong("post_try_at_$key", 0L)
+
+    private fun today(): String = java.time.LocalDate.now().toString()
+
+    /** Koľko neplatených klipov dnes vyšlo; [key] = `<sada>#<platforma>`, pozri [PhonePosts.capped]. */
+    fun freeToday(ctx: Context, key: String): Int =
+        if (prefs(ctx).getString("free_day_$key", null) == today()) prefs(ctx).getInt("free_count_$key", 0) else 0
+
+    fun addFreeToday(ctx: Context, key: String) {
+        prefs(ctx).edit().putInt("free_count_$key", freeToday(ctx, key) + 1).putString("free_day_$key", today()).apply()
+    }
+
+    /** Počty videní pre [key] (`<sada>#<platforma>`) sú dnes už zapísané (pozri [Diag.appendViews]). */
+    fun isViewsDone(ctx: Context, key: String): Boolean = prefs(ctx).getString("views_day_$key", null) == today()
+
+    fun setViewsDone(ctx: Context, key: String) {
+        prefs(ctx).edit().putString("views_day_$key", today()).apply()
     }
 
     /** Lokálne založené odoslania do kampane po nahratí z mobilu (JSON pole, pozri [PhonePosts.addLocalSubmit]). */

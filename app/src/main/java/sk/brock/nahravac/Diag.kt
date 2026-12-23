@@ -27,6 +27,11 @@ object Diag {
     private const val MAX_NODES = 1_500
     private const val POSTED_FILE = "posted.jsonl"
     private const val SUBMITTED_FILE = "submitted.jsonl"
+    private const val VIEWS_FILE = "views.jsonl"
+
+    /** Dôvod poslednej diagnostiky ([save]); [Replayer] ho zapíše k dielu, ktorý na TikTok nevyšiel. */
+    @Volatile
+    var lastReason = ""
 
     /**
      * Uloží diagnostiku; true = uložená. [macro] = celý naučený postup, [log] = priebeh prehrávania.
@@ -41,6 +46,7 @@ object Diag {
         macro: List<Step> = emptyList(),
         log: List<String> = emptyList(),
     ): Boolean {
+        lastReason = reason
         if (Build.VERSION.SDK_INT < 29) return false
         return try {
             val o = build(service, reason, channel, step, number)
@@ -141,6 +147,38 @@ object Diag {
         }
     }
 
+    /** Samočinná kontrola sa preskočila: riadok `{skipped, time}` do posted.jsonl (len pri zmene dôvodu, pozri [AutoRun.check]). */
+    fun appendSkipped(ctx: Context, reason: String) {
+        try {
+            val o = JSONObject()
+                .put("skipped", reason)
+                .put("time", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ROOT).format(Date()))
+            appendLine(ctx, POSTED_FILE, o.toString() + "\n")
+        } catch (e: Exception) {
+            // záznam je len pomoc
+        }
+    }
+
+    /** Počty videní z verejných stránok: jeden riadok na video do Download/TikTokNahravac/views.jsonl, celý účet naraz. */
+    fun appendViews(ctx: Context, platform: String, channel: String, videos: List<VideoViews>) {
+        try {
+            val time = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ROOT).format(Date())
+            val lines = videos.joinToString("") { v ->
+                JSONObject()
+                    .put("time", time)
+                    .put("platform", platform)
+                    .put("channel", channel)
+                    .put("id", v.id)
+                    .put("title", v.title.take(80))
+                    .put("views", v.views)
+                    .toString() + "\n"
+            }
+            appendLine(ctx, VIEWS_FILE, lines)
+        } catch (e: Exception) {
+            // záznam je len pomoc
+        }
+    }
+
     /** Výsledok odoslania príspevku do kampane Content Rewards: riadok do Download/TikTokNahravac/submitted.jsonl. */
     fun appendSubmitted(ctx: Context, episode: String, channel: String, campaignUrl: String, ok: Boolean, reason: String, dry: Boolean, id: String? = null, platform: String? = null, link: String? = null) {
         try {
@@ -161,6 +199,8 @@ object Diag {
         }
     }
 
+    /** Celý súbor sa prečíta a prepíše, preto po jednom (píše vlákno behu aj samočinná kontrola). */
+    @Synchronized
     private fun appendLine(ctx: Context, fileName: String, line: String) {
         if (Build.VERSION.SDK_INT < 29) return
         try {

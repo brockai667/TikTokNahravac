@@ -76,6 +76,8 @@ class RunAllShellReceiver : RunAllReceiver() {
         const val ACTION_SUBMITS_CHECK = "sk.brock.nahravac.SUBMITS_CHECK"
         /** Skúška nahratia z mobilu: extras platform (youtube|instagram), set (chatdiff|clutchdiff), dry (default true); voliteľne url/title/caption, keď feed nemá diel. */
         const val ACTION_UPLOAD_TEST = "sk.brock.nahravac.UPLOAD_TEST"
+        /** Výpis do logu, čo a v akom poradí by išlo teraz (odkazy, diely, dôvody); nič nenahráva ani neodosiela. */
+        const val ACTION_PLAN = "sk.brock.nahravac.PLAN"
         /** Ladenie: strom okien balíka (extra pkg) do logu. */
         const val ACTION_SCREEN_LOG = "sk.brock.nahravac.SCREEN_LOG"
         const val ACTION_AUTO_ON = "sk.brock.nahravac.AUTO_ON"
@@ -97,6 +99,10 @@ class RunAllShellReceiver : RunAllReceiver() {
             }
             ACTION_SUBMITS_CHECK -> {
                 AutoRun.checkSubmits(context)
+                return
+            }
+            ACTION_PLAN -> {
+                AutoRun.plan(context)
                 return
             }
             ACTION_SCREEN_LOG -> {

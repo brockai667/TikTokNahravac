@@ -14,8 +14,15 @@ object PhonePosts {
     const val INSTAGRAM = "instagram"
     val PLATFORMS = listOf(YOUTUBE, INSTAGRAM)
 
-    /** Diely staršie než toto (podľa created_at) sa na YouTube/Instagram už nedonahrávajú. */
+    /** TikTok nahráva naučený postup, nie je v [PLATFORMS]; tu len na odkaz do kampane a denný strop. */
+    const val TIKTOK = "tiktok"
+
+    /** Diely staršie než toto (podľa created_at) sa už nenahrávajú; platený klip (má kampaň) čaká dlhšie. */
     private const val MAX_AGE_MS = 24 * 3_600_000L
+    private const val PAID_MAX_AGE_MS = 72 * 3_600_000L
+
+    /** Najviac toľko neplatených klipov jednej sady za deň na platformu; platforma, ktorá tu nie je, strop nemá. */
+    private val FREE_PER_DAY = mapOf(YOUTUBE to 1)
 
     /** Lokálne odoslania staršie než toto sa pri zápise zahodia. */
     private const val LOCAL_KEEP_MS = 3 * 24 * 3_600_000L
@@ -37,27 +44,43 @@ object PhonePosts {
 
     fun isFresh(ep: Episode): Boolean {
         val at = Repo.instantOf(ep.due) ?: return false
-        return Instant.now().toEpochMilli() - at.toEpochMilli() <= MAX_AGE_MS
+        val max = if (ep.campaignUrl == null) MAX_AGE_MS else PAID_MAX_AGE_MS
+        return Instant.now().toEpochMilli() - at.toEpochMilli() <= max
     }
 
-    /** Platformy z [enabled], na ktoré sa diel ešte má nahrať (cieľ existuje, nie je starý, nie je hotovo, < [AutoRun.MAX_TRIES] pokusov). */
+    /** Neplatený klip, ktorého sada už má na [platform] dnešný strop ([FREE_PER_DAY]); počká na ďalší deň. */
+    fun capped(ctx: Context, ep: Episode, platform: String): Boolean {
+        val max = FREE_PER_DAY[platform] ?: return false
+        return AutoRun.rank(ep) > 0 && Store.freeToday(ctx, "${ep.channel.dropKey}#$platform") >= max
+    }
+
+    /** Pripočíta odoslaný neplatený klip k dnešnému počtu sady (pozri [capped]). */
+    fun countFree(ctx: Context, ep: Episode, platform: String) {
+        if (platform in FREE_PER_DAY && AutoRun.rank(ep) > 0) Store.addFreeToday(ctx, "${ep.channel.dropKey}#$platform")
+    }
+
+    /** Platformy z [enabled], na ktoré sa diel ešte má nahrať (cieľ existuje, nie je starý, nie je hotovo, má pokus podľa [AutoRun.hasTries], nie je nad stropom). */
     fun pending(ctx: Context, ep: Episode, enabled: Set<String>): List<String> {
         if (enabled.isEmpty() || target(ep) == null || !isFresh(ep)) return emptyList()
         return PLATFORMS.filter { p ->
-            p in enabled && ep.allows(p) && !Store.isPostDone(ctx, key(ep, p)) && Store.postTries(ctx, key(ep, p)) < AutoRun.MAX_TRIES
+            val k = key(ep, p)
+            p in enabled && ep.allows(p) && !Store.isPostDone(ctx, k) &&
+                AutoRun.hasTries(ep, Store.postTries(ctx, k), Store.postTryAt(ctx, k)) && !capped(ctx, ep, p)
         }
     }
 
-    /** Po úspešnom nahratí založí lokálny „submit“ (rovnaké polia ako položka `submits` vo feede) pre [AutoRun.dueSubmits]. */
+    /** Po odoslaní príspevku založí lokálny „submit“ (rovnaké polia ako položka `submits` vo feede) pre [AutoRun.dueSubmits]; starší záznam toho istého odkazu nahradí. */
     fun addLocalSubmit(ctx: Context, ep: Episode, platform: String) {
         val camp = ep.campaignUrl ?: return
         val t = target(ep) ?: return
+        val id = key(ep, platform)
         val now = Instant.now()
         val arr = JSONArray()
         try {
             val old = JSONArray(Store.getLocalSubmits(ctx))
             for (i in 0 until old.length()) {
                 val o = old.optJSONObject(i) ?: continue
+                if (o.optString("id") == id) continue
                 val at = try {
                     Instant.parse(o.optString("due"))
                 } catch (e: Exception) {
@@ -68,12 +91,16 @@ object PhonePosts {
         } catch (e: Exception) {
             // poškodený zápis sa zahodí
         }
-        val id = key(ep, platform)
+        val account = when (platform) {
+            INSTAGRAM -> t.igUser
+            TIKTOK -> ep.channel.tiktok.ifEmpty { ep.channel.name }.trim().removePrefix("@")
+            else -> ep.channel.dropKey ?: ep.channel.name
+        }
         val o = JSONObject()
             .put("id", id)
             .put("platform", platform)
-            .put("account", if (platform == INSTAGRAM) t.igUser else ep.channel.dropKey ?: ep.channel.name)
-            .put("caption", ep.captionFor(platform))
+            .put("account", account)
+            .put("caption", if (platform == TIKTOK) ep.text else ep.captionFor(platform))
             .put("title", ep.titleFor(platform))
             .put("due", now.toString())
             .put("campaign_url", camp)
