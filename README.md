@@ -46,6 +46,7 @@ Učenie sa dá spustiť aj ručne: pri diele **Viac možností** → **Naučiť 
 
 ### Ako appka prehráva
 
+- **Bez vlastného naučeného postupu (od 0.12.1-clip):** appka pošle TikToku priamo súbor dielu (`ACTION_SEND`), TikTok s ním otvorí editor a appka ťukne Next → vloží popis → Post. Galéria sa nepoužíva, takže sa nedá vybrať iné video, a naslepo sa neťuká nikde: keď sa prvok nenájde, uloží sa diagnostika a nič sa neuverejní. Skúška bez uverejnenia: `adb shell am broadcast -n sk.brock.nahravac/.RunAllShellReceiver -a sk.brock.nahravac.UPLOAD_TEST --es platform tiktok --es set chatdiff`. Zvyšok tejto časti platí pre naučený postup.
 - Pred každým krokom počká, kým obrazovka TikToku vyzerá ako pri učení (aspoň 40 % textov z „podpisu obrazovky“, najviac 15 s; po výbere videa 30 s).
 - Prvok hľadá podľa presného textu (napr. „Next“, „Post“) a ťukne do jeho stredu; ak text nemá, ťukne na zaznamenané miesto. Zahmlené ID TikToku sa nepoužívajú. Na „Your Story“ appka nikdy neťukne.
 - Pole popisu vyplní sama a pred Post sa nikdy nepýta (od 0.5.2 bez možnosti potvrdenia). Ak popis nie je na obrazovke, vloží ho znova; bez popisu (kredit hudby) nikdy neuverejní.
@@ -88,7 +89,7 @@ Keď sa krok nenájde alebo sa nepodarí prepnúť účet, appka uloží súbor 
 
 - Aktualizácia TikToku môže zmeniť obrazovky a texty tlačidiel. Keď postup prestane fungovať, pošli Diagnostiku alebo postup zmaž a nauč znova.
 - Učenie počas gesta (~0,1 s po každom dotyku) neprijíma ďalší dotyk – ťukaj pokojne. Viac prstov naraz sa nezapisuje.
-- Video sa vyberá ako prvé v galérii (je najnovšie vďaka vlastnému sťahovaniu). Verzia appky je v hlavičke.
+- Len pri vlastnom naučenom postupe sa video vyberá ako prvé v galérii (je najnovšie vďaka vlastnému sťahovaniu); keď TikTok mriežku posunie, ťuk môže vybrať iné video, preto je lepšie postup zmazať a ísť cez zdieľanie. Verzia appky je v hlavičke.
 - Ak sa meno účtu v TikToku vôbec nepodobá na `name` ani `tiktok`, doplň do `channels.json` pole `account`.
 - Diagnostika sa na Androide 8–9 neukladá. Na Androide 8–9 appka pri prvom sťahovaní vypýta povolenie na úložisko.
 
