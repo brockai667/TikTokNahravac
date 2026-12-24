@@ -124,6 +124,17 @@ class Replayer(
         private const val GRID_WAIT_MS = 6_000L
         private val DURATION = Regex("^\\d{1,2}:\\d{2}$")
 
+        /** Nahratie cez zdieľanie ([playShare]): otvorenie editora s videom, jeho ustálenie, stránka s popisom, ťuky na Next. */
+        private const val SHARE_STEPS = 4
+        private const val EDITOR_WAIT_MS = 30_000L
+        private const val EDITOR_SETTLE_MS = 2_500L
+        private const val POST_PAGE_WAIT_MS = 12_000L
+        private const val NEXT_TAPS = 3
+        private const val CAPTION_ATTEMPTS = 2
+
+        /** Tlačidlo editora, ktoré vedie na stránku s popisom (nikdy „Your Story“ vedľa neho). */
+        private val EDITOR_NEXT = listOf("Next", "Ďalej")
+
         /** Text priebehu („45 %“): TikTok niečo spracúva, ťuk sa neopakuje. */
         private val PERCENT = Regex("\\d{1,3}\\s?%")
         /** Texty (malými písmenami), pri ktorých TikTok ešte niečo načítava - ťuk sa vtedy neopakuje. */
@@ -362,11 +373,8 @@ class Replayer(
     /** Jeden kanál: stiahnutie a najviac [EPISODE_ATTEMPTS] pokusov, každý od spustenia TikToku. */
     private fun runItem(item: Item): Outcome {
         val ep = item.episode
-        val steps = Macro.load(service)
-        if (steps.isEmpty()) {
-            ask("Postup nie je naučený.", "Zavrieť" to Decision.STOP)
-            return Outcome.STOPPED
-        }
+        // Bez vlastného naučeného postupu ide video cez zdieľanie, nie cez galériu (pozri [playShare]).
+        val steps = if (Macro.hasLearned(service)) Macro.load(service) else emptyList()
         if (item.caption.isBlank()) {
             // Bez popisu (kredit hudby) sa nikdy neuverejňuje.
             Diag.save(service, "Prázdny popis", ep.channel.name, null, 0)
@@ -384,7 +392,7 @@ class Replayer(
                 if (stopped) return Outcome.STOPPED
                 continue
             }
-            val outcome = playUpload(steps, ep, item.caption)
+            val outcome = if (steps.isEmpty()) playShare(ep, Downloads.savedUri(service, ep), item.caption) else playUpload(steps, ep, item.caption)
             if (outcome != Outcome.SKIPPED) return outcome
         }
         return Outcome.SKIPPED
@@ -1388,29 +1396,7 @@ class Replayer(
                 return Outcome.SKIPPED
             }
 
-            if (step.type == StepType.POST) {
-                // Po ťuku na Uverejniť sa kanál už nikdy neopakuje (ani po Stop, ani v ďalšom pokuse či behu):
-                // pomalé uverejnenie by inak poslalo video dvakrát.
-                Store.setDone(service, ep.key, true)
-                PhonePosts.addLocalSubmit(service, ep, PhonePosts.TIKTOK)
-                var posted = confirmPosted(step)
-                if (!posted && !stopped) {
-                    // Uverejniť stále svieti: druhý ťuk by pri pomalom nahrávaní poslal video dvakrát (23. 11.),
-                    // preto sa už len čaká ešte raz tak dlho; nepotvrdené = UNSURE, kanál sa aj tak neopakuje.
-                    runLog.add("$n: Uverejniť ešte svieti, čakám (bez druhého ťuku)")
-                    posted = confirmPosted(step)
-                }
-                if (stopped) return Outcome.STOPPED
-                if (!posted) {
-                    runLog.add("$n: uverejnenie sa nepotvrdilo")
-                    Diag.save(service, "Uverejnenie sa nepotvrdilo", name, step, n, steps, runLog)
-                    return Outcome.UNSURE
-                }
-                Diag.appendPosted(service, ep)
-                overlay.show("✔ $name: uverejnené, čakám…", stopButton())
-                sleepStoppable(AFTER_POST_WAIT_MS)
-                return Outcome.DONE
-            }
+            if (step.type == StepType.POST) return afterPost(ep, step, n, steps)
             previous = step
         }
         ask("Postup skončil bez kroku Uverejniť.", "Zavrieť" to Decision.STOP)
@@ -1418,10 +1404,125 @@ class Replayer(
     }
 
     /**
+     * Po ťuku na Uverejniť sa kanál už nikdy neopakuje (ani po Stop, ani v ďalšom pokuse či behu): pomalé uverejnenie by
+     * inak poslalo video dvakrát. [step] = krok naučeného postupu, null = nahratie cez zdieľanie ([playShare]).
+     */
+    private fun afterPost(ep: Episode, step: Step?, n: Int, steps: List<Step>): Outcome {
+        val name = ep.channel.name
+        Store.setDone(service, ep.key, true)
+        PhonePosts.addLocalSubmit(service, ep, PhonePosts.TIKTOK)
+        var posted = confirmPosted(step?.sel)
+        if (!posted && !stopped) {
+            // Uverejniť stále svieti: druhý ťuk by pri pomalom nahrávaní poslal video dvakrát (23. 11.),
+            // preto sa už len čaká ešte raz tak dlho; nepotvrdené = UNSURE, kanál sa aj tak neopakuje.
+            runLog.add("$n: Uverejniť ešte svieti, čakám (bez druhého ťuku)")
+            posted = confirmPosted(step?.sel)
+        }
+        if (stopped) return Outcome.STOPPED
+        if (!posted) {
+            runLog.add("$n: uverejnenie sa nepotvrdilo")
+            Diag.save(service, "Uverejnenie sa nepotvrdilo", name, step, n, steps, runLog)
+            return Outcome.UNSURE
+        }
+        Diag.appendPosted(service, ep)
+        overlay.show("✔ $name: uverejnené, čakám…", stopButton())
+        sleepStoppable(AFTER_POST_WAIT_MS)
+        return Outcome.DONE
+    }
+
+    // ------------------------------------------------------------------
+    // TikTok cez zdieľanie (bez galérie)
+    // ------------------------------------------------------------------
+
+    /**
+     * Nahratie bez galérie: TikTok dostane priamo súbor dielu [uri] a otvorí s ním editor, takže sa nedá vybrať iné video
+     * (24. 12. 2026 pás „Recap your 2026“ posunul mriežku galérie a ťuk podľa polohy vybral cudzie video). Každý krok čaká
+     * na svoj prvok, naslepo sa neťuká; čo sa nenájde, ide do diagnostiky a nič sa neuverejní.
+     * [dry] = skúška: všetko okrem ťuku na Uverejniť.
+     */
+    private fun playShare(ep: Episode, uri: Uri?, caption: String, dry: Boolean = false): Outcome {
+        val name = ep.channel.name
+        runLog.clear()
+
+        fun step(n: Int, what: String) {
+            showProgress(name, n, SHARE_STEPS)
+            runLog.add("$n $what")
+            plog("tiktok ${ep.id}: $n/$SHARE_STEPS $what")
+        }
+
+        fun bail(why: String): Outcome {
+            if (stopped) return Outcome.STOPPED
+            plog("tiktok ${ep.id}: $why")
+            Diag.save(service, why, name, null, 0, log = runLog)
+            return Outcome.SKIPPED
+        }
+
+        step(1, "otváram video v editore")
+        if (uri == null) return bail("Video nie je v galérii")
+        if (!TikTokShare.openEditor(service, uri)) return bail("TikTok video neprijal")
+        var next = pollNode(EDITOR_WAIT_MS, dismiss = true) { editorNext(it) } ?: return bail("Editor s videom sa neotvoril")
+        sleepStoppable(EDITOR_SETTLE_MS)
+
+        step(2, "editor je otvorený, idem na popis")
+        var page: AccessibilityNodeInfo? = null
+        for (tap in 1..NEXT_TAPS) {
+            if (stopped) return Outcome.STOPPED
+            click(next)
+            page = pollNode(POST_PAGE_WAIT_MS, dismiss = true) { nodes -> if (postButton(nodes) != null) descriptionField(nodes) else null }
+            if (page != null) break
+            runLog.add("2: Next ($tap×) neotvorilo stránku s popisom")
+            next = pollNode(TARGET_WAIT_MS) { editorNext(it) } ?: break
+        }
+        if (page == null) return bail("Stránka s popisom sa neotvorila")
+
+        step(3, "vkladám popis")
+        if (!writeDescription(caption)) return bail("Popis sa nepodarilo vložiť")
+
+        step(4, if (dry) "skúška, na Uverejniť neťukám" else "uverejňujem")
+        sleepStoppable(1_000)
+        val post = pollNode(TARGET_WAIT_MS) { postButton(it) } ?: return bail("Tlačidlo Uverejniť sa nenašlo")
+        // Bez popisu (reklama, kredit hudby) sa neuverejňuje.
+        if (!captionOnScreen(caption)) return bail("Popis chýba pred Uverejniť")
+        if (stopped) return Outcome.STOPPED
+        if (dry) return Outcome.DONE
+        click(post)
+        return afterPost(ep, null, SHARE_STEPS, emptyList())
+    }
+
+    /** „Next“ v editore: presný text; stránka s popisom (editovateľné pole) sa neráta. */
+    private fun editorNext(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? =
+        if (descriptionField(nodes) != null) null else Nodes.findByLabels(nodes, EDITOR_NEXT)
+
+    private fun postButton(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? = Nodes.findByLabels(nodes, Recorder.POST_LABELS)
+
+    /** Pole popisu na stránke pred uverejnením: najväčšie viditeľné editovateľné pole. */
+    private fun descriptionField(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? =
+        nodes.filter { it.isVisibleToUser && it.isEditable && !Nodes.bounds(it).isEmpty }
+            .maxByOrNull { val r = Nodes.bounds(it); r.width() * r.height() }
+
+    /** Ťukne do poľa, vloží [caption] a zavrie klávesnicu. True = popis je v poli a vidieť Uverejniť. */
+    private fun writeDescription(caption: String): Boolean {
+        for (attempt in 1..CAPTION_ATTEMPTS) {
+            click(pollNode(TARGET_WAIT_MS) { descriptionField(it) } ?: return false)
+            sleepStoppable(1_000)
+            val field = pollNode(TARGET_WAIT_MS) { descriptionField(it) } ?: return false
+            val filled = Nodes.fillText(service, field, caption)
+            sleepStoppable(800)
+            // Klávesnica a ponuka hashtagov zakrývajú Uverejniť. Späť len vtedy, inak by zavrelo celú stránku.
+            val ime = Nodes.imeShown(service)
+            if (ime || pollNode(1_500L) { postButton(it) } == null) back(1_500)
+            if (stopped) return false
+            if (captionOnScreen(caption) && pollNode(TARGET_WAIT_MS) { postButton(it) } != null) return true
+            runLog.add("3: pokus $attempt nevyšiel (vložené=$filled, klávesnica=$ime)")
+        }
+        return false
+    }
+
+    /**
      * Po ťuku na Uverejniť: potvrdí okno „Post video publicly?“ ([POST_CONFIRM]) a počká, kým tlačidlo Uverejniť zmizne.
      * False = TikTok je po [POSTED_WAIT_MS] stále na obrazovke s Uverejniť (video sa neuverejnilo).
      */
-    private fun confirmPosted(step: Step): Boolean {
+    private fun confirmPosted(sel: Selector?): Boolean {
         val size = Nodes.screenSize(service)
         val start = SystemClock.uptimeMillis()
         var confirms = 0
@@ -1442,7 +1543,7 @@ class Replayer(
                 }
                 continue
             }
-            if ((findLabeled(nodes, step.sel, size.x, size.y) ?: Nodes.findByLabels(nodes, Recorder.POST_LABELS)) == null) return true
+            if ((sel?.let { findLabeled(nodes, it, size.x, size.y) } ?: postButton(nodes)) == null) return true
         }
         return false
     }
@@ -1631,6 +1732,8 @@ class Replayer(
                 if (usableLabel(sel)) {
                     val node = pollNode(LABEL_WAIT_MS) { findLabeled(it, sel, size.x, size.y) }
                     if (node != null) return if (pressNode(node, ms)) StepResult.OK else StepResult.FAILED
+                    // Bez podpisu sa obrazovka nedá overiť: ťuk na zaznamenané miesto by mohol trafiť iné video (24. 12.).
+                    if (step.sig.isEmpty()) return StepResult.NOT_FOUND
                 }
                 if (optional) return StepResult.OK
                 // Galéria videí: ťuk až keď sú načítané náhľady (trvanie „0:42“), inak padne do prázdnej mriežky.
@@ -2070,7 +2173,10 @@ class Replayer(
         }
     }
 
-    /** Skúška nahratia (adb UPLOAD_TEST): najnovší diel sady, celý postup; pri [dry] sa na Upload/Share neklikne a koncept sa zahodí. */
+    /**
+     * Skúška nahratia (adb UPLOAD_TEST): najnovší diel sady, celý postup; pri [dry] sa na Upload/Share neklikne a koncept sa zahodí.
+     * TikTok sa skúša vždy len nanečisto.
+     */
     fun uploadTest(platform: String, set: String, dry: Boolean, url: String? = null, title: String? = null, caption: String? = null): Boolean = startThread {
         val ch = channels.firstOrNull { it.dropKey == set }
         val ep = try {
@@ -2087,6 +2193,17 @@ class Replayer(
         }
         val uri = ep?.let { galleryUriByName(it.fileName) ?: phoneVideoUri(it) }
         phoneClicked = false
+        if (platform == PhonePosts.TIKTOK) {
+            Diag.lastReason = ""
+            val ok = ep != null && uri != null && ensureAccount(ep.channel) == Outcome.DONE && openHome() &&
+                playShare(ep, uri, ep.text, dry = true) == Outcome.DONE
+            val why = if (ok) "OK" else Diag.lastReason.ifEmpty { "diel sady $set sa nenašiel alebo nestiahol" }
+            Log.i(RunAllReceiver.TAG, "UPLOAD_TEST: tiktok $set dry=true ok=$ok $why (${ep?.id})")
+            overlay.show("Nahratie (skúška, dry): tiktok – $why")
+            overlay.hideAfter(8_000)
+            if (!stopped) goHome()
+            return@startThread
+        }
         val r = if (ep == null || uri == null) {
             pfail("diel sady $set sa nenašiel alebo nestiahol")
         } else {

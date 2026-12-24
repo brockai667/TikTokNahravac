@@ -64,6 +64,9 @@ object Macro {
     /** Postup nahratia videa; chýbajúci, poškodený alebo starší súbor = prázdny zoznam. */
     fun load(ctx: Context): List<Step> = loadFile(file(ctx)).ifEmpty { loadAsset(ctx, FILE) }
 
+    /** Je naučený vlastný postup nahratia? Vstavaný sa na nahratie nepoužíva (v galérii ťuká naslepo), ide sa cez zdieľanie. */
+    fun hasLearned(ctx: Context): Boolean = loadFile(file(ctx)).isNotEmpty()
+
     /** Naučené prepnutie účtu (končí krokom ACCOUNT); prázdny zoznam = nenaučené. */
     fun loadSwitch(ctx: Context): List<Step> = loadFile(switchFile(ctx)).ifEmpty { loadAsset(ctx, SWITCH_FILE) }
 

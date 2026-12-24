@@ -40,6 +40,26 @@ object TikTokShare {
     }
 
     /**
+     * Otvorí v TikToku editor priamo s videom [videoUri], bez galérie: iné video sa tak vybrať nedá.
+     * False = TikTok nie je alebo zdieľanie odmietol.
+     */
+    fun openEditor(ctx: Context, videoUri: Uri): Boolean {
+        val pkg = installedPackage(ctx) ?: return false
+        val send = Intent(Intent.ACTION_SEND)
+            .setPackage(pkg)
+            .setType("video/mp4")
+            .putExtra(Intent.EXTRA_STREAM, videoUri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri("video", videoUri)
+        return try {
+            ctx.startActivity(send)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * Pošle video do nainštalovaného TikToku; ak ho nevie otvoriť priamo, otvorí bežný výber aplikácií.
      * Ostatné výnimky (nie ActivityNotFound) idú volajúcemu, aby mohol ukázať konkrétny dôvod.
      */

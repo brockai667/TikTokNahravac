@@ -207,6 +207,18 @@ object Nodes {
         }
     }
 
+    /** Je na obrazovke klávesnica (okno aspoň 10 % výšky)? */
+    fun imeShown(service: AccessibilityService): Boolean {
+        val min = screenSize(service).y / 10
+        val r = Rect()
+        return windowsOf(service).any { w ->
+            w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && run {
+                w.getBoundsInScreen(r)
+                r.height() >= min
+            }
+        }
+    }
+
     /**
      * Koreň najvyššieho okna (okrem našich prekryvných okien) v bode [x],[y], ak je to okno TikToku; inak null
      * (klávesnica, systémová lišta, iná appka).

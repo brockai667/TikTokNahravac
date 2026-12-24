@@ -74,7 +74,7 @@ class RunAllShellReceiver : RunAllReceiver() {
         const val ACTION_SUBMIT_TEST = "sk.brock.nahravac.SUBMIT_TEST"
         /** Okamžitá kontrola príspevkov na odoslanie do kampane (Instagram/YouTube). */
         const val ACTION_SUBMITS_CHECK = "sk.brock.nahravac.SUBMITS_CHECK"
-        /** Skúška nahratia z mobilu: extras platform (youtube|instagram), set (chatdiff|clutchdiff), dry (default true); voliteľne url/title/caption, keď feed nemá diel. */
+        /** Skúška nahratia z mobilu: extras platform (youtube|instagram|tiktok; tiktok vždy len nanečisto), set (chatdiff|clutchdiff), dry (default true); voliteľne url/title/caption, keď feed nemá diel. */
         const val ACTION_UPLOAD_TEST = "sk.brock.nahravac.UPLOAD_TEST"
         /** Výpis do logu, čo a v akom poradí by išlo teraz (odkazy, diely, dôvody); nič nenahráva ani neodosiela. */
         const val ACTION_PLAN = "sk.brock.nahravac.PLAN"
@@ -116,8 +116,8 @@ class RunAllShellReceiver : RunAllReceiver() {
                 val svc0 = TikTokAccessibilityService.instance
                 if (svc0 == null) {
                     Log.w(TAG, "UPLOAD_TEST ignorovane: sluzba dostupnosti nie je zapnuta")
-                } else if (platform !in PhonePosts.PLATFORMS || PhonePosts.target(set) == null) {
-                    Log.w(TAG, "UPLOAD_TEST ignorovane: platform (youtube|instagram) alebo set (chatdiff|clutchdiff) nesedi")
+                } else if ((platform !in PhonePosts.PLATFORMS && platform != PhonePosts.TIKTOK) || PhonePosts.target(set) == null) {
+                    Log.w(TAG, "UPLOAD_TEST ignorovane: platform (youtube|instagram|tiktok) alebo set (chatdiff|clutchdiff) nesedi")
                 } else if (svc0.uploadTest(platform, set, dry, intent?.getStringExtra("url"), intent?.getStringExtra("title"), intent?.getStringExtra("caption"))) {
                     Log.i(TAG, "UPLOAD_TEST: spustene ($platform $set dry=$dry)")
                 } else {
