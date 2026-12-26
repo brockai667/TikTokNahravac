@@ -71,6 +71,7 @@ object Diag {
             .put("app", versionName(service))
             .put("device", "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             .put("screen", "${size.x}x${size.y}")
+            .put("windows", Nodes.describeWindows(service))
             .putOpt("channel", channel)
         if (step != null) {
             o.put(
@@ -152,6 +153,18 @@ object Diag {
         try {
             val o = JSONObject()
                 .put("skipped", reason)
+                .put("time", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ROOT).format(Date()))
+            appendLine(ctx, POSTED_FILE, o.toString() + "\n")
+        } catch (e: Exception) {
+            // záznam je len pomoc
+        }
+    }
+
+    /** Poznámka o behu (napr. čo pomohlo, keď služba nevidela spustenú appku): riadok `{note, time}` do posted.jsonl. */
+    fun appendNote(ctx: Context, note: String) {
+        try {
+            val o = JSONObject()
+                .put("note", note)
                 .put("time", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.ROOT).format(Date()))
             appendLine(ctx, POSTED_FILE, o.toString() + "\n")
         } catch (e: Exception) {

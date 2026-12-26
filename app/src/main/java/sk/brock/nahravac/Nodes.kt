@@ -1,13 +1,18 @@
 package sk.brock.nahravac
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -121,79 +126,116 @@ object Nodes {
     fun isTikTok(node: AccessibilityNodeInfo?): Boolean =
         node?.packageName?.toString()?.let { it in TikTokShare.PACKAGES } == true
 
+    /**
+     * Len skúška (adb UPLOAD_TEST --ei blind N): napodobní starý zoznam okien po prebudení obrazovky, v ktorom sú iba
+     * systémové okná. 1 = kým sa zoznam nenačíta znova ([reloadWindows]), 2 = kým je zapnuté sledovanie okien.
+     */
+    @Volatile
+    var fakeBlind = 0
+
     private fun windowsOf(service: AccessibilityService): List<AccessibilityWindowInfo> = try {
-        service.windows
+        val all = service.windows
+        if (fakeBlind == 0) all else all.filter { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }
     } catch (e: Exception) {
         emptyList()
     }
 
-    /** Korene všetkých okien TikToku; ak okná nie sú k dispozícii, aktívne okno (ak je TikTok). */
-    fun tiktokRoots(service: AccessibilityService): List<AccessibilityNodeInfo> {
-        val out = ArrayList<AccessibilityNodeInfo>()
-        val wins = windowsOf(service)
-        for (w in wins) {
-            val root = try {
-                w.root
-            } catch (e: Exception) {
-                null
-            } ?: continue
-            if (isTikTok(root)) out.add(root)
-        }
-        if (out.isEmpty() && wins.isEmpty()) {
-            val active = try {
-                service.rootInActiveWindow
-            } catch (e: Exception) {
-                null
-            }
-            if (isTikTok(active)) out.add(active!!)
-        }
-        return out
+    private fun rootOf(w: AccessibilityWindowInfo): AccessibilityNodeInfo? = try {
+        w.root
+    } catch (e: Exception) {
+        null
     }
 
-    /** Korene všetkých okien Chrome (odosielanie do kampane); ak okná nie sú k dispozícii, aktívne okno (ak je Chrome). */
-    fun chromeRoots(service: AccessibilityService): List<AccessibilityNodeInfo> {
-        val out = ArrayList<AccessibilityNodeInfo>()
-        val wins = windowsOf(service)
-        for (w in wins) {
-            val root = try {
-                w.root
-            } catch (e: Exception) {
-                null
-            } ?: continue
-            if (root.packageName?.toString() == "com.android.chrome") out.add(root)
-        }
-        if (out.isEmpty() && wins.isEmpty()) {
-            val active = try {
-                service.rootInActiveWindow
-            } catch (e: Exception) {
-                null
-            }
-            if (active?.packageName?.toString() == "com.android.chrome") out.add(active)
-        }
-        return out
+    private fun activeRoot(service: AccessibilityService): AccessibilityNodeInfo? = try {
+        service.rootInActiveWindow
+    } catch (e: Exception) {
+        null
     }
 
-    /** Korene všetkých okien balíka [pkg] (YouTube, Instagram); ak okná nie sú k dispozícii, aktívne okno (ak je z [pkg]). */
-    fun packageRoots(service: AccessibilityService, pkg: String): List<AccessibilityNodeInfo> {
-        val out = ArrayList<AccessibilityNodeInfo>()
-        val wins = windowsOf(service)
-        for (w in wins) {
-            val root = try {
-                w.root
-            } catch (e: Exception) {
-                null
-            } ?: continue
-            if (root.packageName?.toString() == pkg) out.add(root)
+    /**
+     * Korene okien, ktoré spĺňajú [wanted]; keď v zozname také okno nie je, aktívne okno (ak ich spĺňa). Aktívne okno sa
+     * skúša aj pri neprázdnom zozname: po prebudení obrazovky býva starý a práve spustená appka v ňom chýba.
+     */
+    private fun rootsWhere(service: AccessibilityService, wanted: (AccessibilityNodeInfo) -> Boolean): List<AccessibilityNodeInfo> {
+        val out = windowsOf(service).mapNotNull { rootOf(it) }.filter { wanted(it) }
+        if (out.isNotEmpty() || (fakeBlind != 0 && isTracking(service))) return out
+        val active = activeRoot(service)
+        return if (active != null && wanted(active)) listOf(active) else emptyList()
+    }
+
+    /** Korene všetkých okien TikToku. */
+    fun tiktokRoots(service: AccessibilityService): List<AccessibilityNodeInfo> = rootsWhere(service) { isTikTok(it) }
+
+    /** Korene všetkých okien Chrome (odosielanie do kampane). */
+    fun chromeRoots(service: AccessibilityService): List<AccessibilityNodeInfo> = packageRoots(service, "com.android.chrome")
+
+    /** Korene všetkých okien balíka [pkg] (YouTube, Instagram). */
+    fun packageRoots(service: AccessibilityService, pkg: String): List<AccessibilityNodeInfo> =
+        rootsWhere(service) { it.packageName?.toString() == pkg }
+
+    /**
+     * Vedie systém pre službu zoznam okien (príznak flagRetrieveInteractiveWindows)? Bez neho je zoznam prázdny a aktívne
+     * okno určuje priamo správca okien, takže nezávisí od zoznamu, ktorý po prebudení obrazovky ostal starý.
+     */
+    fun isTracking(service: AccessibilityService): Boolean = try {
+        val info: AccessibilityServiceInfo? = service.serviceInfo
+        info == null || (info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS) != 0
+    } catch (e: Exception) {
+        true
+    }
+
+    /** Zapne alebo vypne zoznam okien (pozri [isTracking]). True = služba ho má naozaj tak. */
+    fun trackWindows(service: AccessibilityService, on: Boolean): Boolean {
+        val flag = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        try {
+            val info: AccessibilityServiceInfo = service.serviceInfo ?: return false
+            info.flags = if (on) (info.flags or flag) else (info.flags and flag.inv())
+            service.serviceInfo = info
+        } catch (e: Exception) {
+            return false
         }
-        if (out.isEmpty() && wins.isEmpty()) {
-            val active = try {
-                service.rootInActiveWindow
+        return isTracking(service) == on
+    }
+
+    /** Zoznam okien sa zahodí a načíta nanovo (vypnutie a zapnutie sledovania, vyprázdnená pamäť služby). Blokuje ~1 s. */
+    fun reloadWindows(service: AccessibilityService) {
+        trackWindows(service, false)
+        SystemClock.sleep(300)
+        trackWindows(service, true)
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                service.clearCache()
             } catch (e: Exception) {
-                null
             }
-            if (active?.packageName?.toString() == pkg) out.add(active)
         }
-        return out
+        if (fakeBlind == 1) fakeBlind = 0
+        SystemClock.sleep(500)
+    }
+
+    /** Čo služba práve vidí (do logu a diagnostiky): okná zo zoznamu, aktívne okno, sledovanie okien, obrazovka a zámok. */
+    fun describeWindows(service: AccessibilityService): String {
+        val list = windowsOf(service).joinToString(", ") { w ->
+            val type = when (w.type) {
+                AccessibilityWindowInfo.TYPE_APPLICATION -> "appka"
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "klávesnica"
+                AccessibilityWindowInfo.TYPE_SYSTEM -> "systém"
+                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "karta"
+                else -> "typ ${w.type}"
+            }
+            "$type#${w.id} ${rootOf(w)?.packageName ?: "bez obsahu"} „${w.title?.toString()?.take(30) ?: ""}“"
+        }
+        val active = activeRoot(service)?.let { "${it.packageName}#${it.windowId}" } ?: "žiadne"
+        val lit = try {
+            service.getSystemService(PowerManager::class.java).isInteractive
+        } catch (e: Exception) {
+            null
+        }
+        val locked = try {
+            service.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        } catch (e: Exception) {
+            null
+        }
+        return "okná [$list], aktívne $active, sledovanie ${if (isTracking(service)) "zapnuté" else "vypnuté"}, svieti $lit, zamknuté $locked"
     }
 
     /** Je bod [x],[y] v okne klávesnice? */

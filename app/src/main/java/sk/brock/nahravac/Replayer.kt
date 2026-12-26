@@ -49,6 +49,10 @@ class Replayer(
         private const val MAX_GAP_MS = 1_500L
         private const val POLL_MS = 300L
 
+        /** Po spustení appky: ako dlho čakať, kým ju služba uvidí, a ako dlho po novom načítaní okien ([ensureSeen]). */
+        private const val SEEN_WAIT_MS = 10_000L
+        private const val SEEN_RETRY_MS = 5_000L
+
         /** Čakanie na obrazovku kroku (podpis); po výbere videa dlhšie (video sa spracúva). */
         private const val SCREEN_TIMEOUT_MS = 15_000L
         private const val AFTER_PICK_TIMEOUT_MS = 30_000L
@@ -174,6 +178,12 @@ class Replayer(
     /** Priebeh prehrávania epizódy (krok: výsledok) - ide do diagnostiky. Len na pracovnom vlákne. */
     private val runLog = ArrayList<String>()
 
+    /** Klávesnicu v tomto behu skryl [writeDescription]; obnoví ju [afterRun]. Len na pracovnom vlákne. */
+    private var keyboardHidden = false
+
+    /** Beh je skúška so starým zoznamom okien ([Nodes.fakeBlind]); jeho poznámky sa tak označia. */
+    private var simulated = false
+
     /** Bežiace učenie (len na hlavnom vlákne). */
     private var recorder: Recorder? = null
 
@@ -214,11 +224,29 @@ class Replayer(
                     OverlayButton("Zavrieť") { overlay.hide() },
                 )
             } finally {
+                afterRun()
                 running = false
                 thread.quitSafely()
             }
         }
         return true
+    }
+
+    /** Vráti, čo beh dočasne zmenil: skúšku slepoty, sledovanie okien ([ensureSeen]) a klávesnicu ([writeDescription]). */
+    private fun afterRun() {
+        Nodes.fakeBlind = 0
+        simulated = false
+        if (!Nodes.isTracking(service)) Nodes.trackWindows(service, true)
+        if (keyboardHidden) {
+            setKeyboard(AccessibilityService.SHOW_MODE_AUTO)
+            keyboardHidden = false
+        }
+    }
+
+    private fun setKeyboard(mode: Int): Boolean = try {
+        service.softKeyboardController.setShowMode(mode)
+    } catch (e: Exception) {
+        false
     }
 
     /** Okamžite zastaví celú frontu aj učenie. */
@@ -601,15 +629,73 @@ class Replayer(
         return !stopped
     }
 
-    /** Spustí TikTok od začiatku (domovský feed) a chvíľu počká; pri neúspechu ešte 2×. False = nejde / zastavené. */
+    /** Spustí TikTok od začiatku (domovský feed) a chvíľu počká; pri neúspechu ešte 2×. False = nejde / nevidno ho / zastavené. */
     private fun openHome(): Boolean {
+        if (!AutoRun.ensureScreenOn(service)) plog("obrazovka nesvieti alebo je zamknutá")
         var tries = 1
         while (!TikTokShare.launchHome(service)) {
             if (stopped || tries++ >= 3) return false
             sleepStoppable(3_000)
         }
         sleepStoppable(START_WAIT_MS)
+        if (stopped) return false
+        // Bez toho by sa ťukalo naslepo do appky, ktorú služba nevidí.
+        if (!ensureSeen("TikTok", { TikTokShare.launchHome(service) }) { Nodes.tiktokRoots(service) }) {
+            if (!stopped) Diag.lastReason = "TikTok sa spustil, ale appka ho nevidí"
+            return false
+        }
         return !stopped
+    }
+
+    /**
+     * Appka [name] je práve spustená; počká, kým ju služba aj vidí ([roots]). Keď mobil mimo nabíjačky spal a beh ho
+     * prebudil, systém službe občas ďalej dával starý zoznam okien: bol v ňom len systemui, spustená appka nie, a celý beh
+     * zlyhal (18.–25. 12. 2026). Pomoc: 1. zoznam načítať znova, 2. sledovanie okien vypnúť a appku spustiť ešte raz
+     * ([launch]) – aktívne okno potom hlási priamo správca okien. Vypnuté ostáva do konca behu, zapne ho [afterRun].
+     * Čo pomohlo, sa zapíše do posted.jsonl. False = appku nevidno ani tak, alebo zastavené.
+     */
+    private fun ensureSeen(name: String, launch: () -> Boolean, roots: () -> List<AccessibilityNodeInfo>): Boolean {
+        if (awaitRoots(SEEN_WAIT_MS, roots)) return true
+        if (stopped) return false
+        val before = Nodes.describeWindows(service)
+        plog("$name nevidno: $before")
+        overlay.show("$name nevidím, načítavam okná znova…", stopButton())
+        if (Nodes.isTracking(service)) {
+            Nodes.reloadWindows(service)
+            if (awaitRoots(SEEN_RETRY_MS, roots)) {
+                seenNote("$name nevidno, pomohlo nové načítanie okien; predtým $before")
+                return true
+            }
+            if (stopped) return false
+            Nodes.trackWindows(service, false)
+        }
+        // Najprv domov: aktívne okno sa bez sledovania zmení, až keď sa appka ukáže nanovo.
+        goHome()
+        if (!stopped && launch() && awaitRoots(SEEN_WAIT_MS, roots)) {
+            seenNote("$name nevidno, pomohlo vypnuté sledovanie okien; predtým $before")
+            sleepStoppable(START_WAIT_MS)
+            return !stopped
+        }
+        if (stopped) return false
+        seenNote("$name nevidno, nepomohlo nič; predtým $before; teraz ${Nodes.describeWindows(service)}")
+        Nodes.trackWindows(service, true)
+        return false
+    }
+
+    private fun awaitRoots(timeoutMs: Long, roots: () -> List<AccessibilityNodeInfo>): Boolean {
+        val start = SystemClock.uptimeMillis()
+        while (!stopped) {
+            if (roots().isNotEmpty()) return true
+            if (SystemClock.uptimeMillis() - start >= timeoutMs) return false
+            sleepStoppable(POLL_MS)
+        }
+        return false
+    }
+
+    private fun seenNote(text: String) {
+        val line = if (simulated) "(skúška) $text" else text
+        plog(line)
+        Diag.appendNote(service, line)
     }
 
     /** Ťuk na Profil v dolnej lište: uzol s textom Profile/Profil/Me, prednostne v dolných 20 % obrazovky. */
@@ -969,13 +1055,20 @@ class Replayer(
     private fun openCampaignDialog(label: String, url: String): SubmitResult? {
         // a) otvoriť adresu v Chrome
         overlay.show("Kampaň: $label – otváram kampaň v Chrome…", stopButton())
-        try {
+        if (!AutoRun.ensureScreenOn(service)) plog("obrazovka nesvieti alebo je zamknutá")
+        var error = ""
+        fun startChrome(): Boolean = try {
             service.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(CHROME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
+            true
         } catch (e: Exception) {
-            return fail("Chrome sa nespustil: ${e.javaClass.simpleName}")
+            error = e.javaClass.simpleName
+            false
         }
+        if (!startChrome()) return fail("Chrome sa nespustil: $error")
+        // Keď Chrome nevidno ani potom, zistí to hľadanie tlačidla nižšie.
+        ensureSeen("Chrome", { startChrome() }) { Nodes.chromeRoots(service) }
 
         // b) tlačidlo „Submit clip“ (kým je otvorený starý dialóg, nehľadá sa: bolo by to odosielacie tlačidlo dialógu)
         val open = pollChrome(SUBMIT_BUTTON_WAIT_MS) { nodes ->
@@ -1502,6 +1595,8 @@ class Replayer(
 
     /** Ťukne do poľa, vloží [caption] a zavrie klávesnicu. True = popis je v poli a vidieť Uverejniť. */
     private fun writeDescription(caption: String): Boolean {
+        // Bez sledovania okien sa nedá zistiť, či klávesnica zakrýva Uverejniť, preto sa vtedy vôbec neukáže.
+        if (!Nodes.isTracking(service) && !keyboardHidden) keyboardHidden = setKeyboard(AccessibilityService.SHOW_MODE_HIDDEN)
         for (attempt in 1..CAPTION_ATTEMPTS) {
             click(pollNode(TARGET_WAIT_MS) { descriptionField(it) } ?: return false)
             sleepStoppable(1_000)
@@ -2064,12 +2159,23 @@ class Replayer(
             }
             if (seen.size >= 40) break
         }
-        val wins = try {
-            service.windows.joinToString(",") { w -> (w.root?.packageName?.toString() ?: "?").substringAfterLast('.') }
-        } catch (e: Exception) {
-            "?"
-        }
-        plog("$tag: obrazovka (uzlov ${all.size}, okna $wins): ${seen.joinToString(" | ")}")
+        plog("$tag: obrazovka (uzlov ${all.size}; ${Nodes.describeWindows(service)}): ${seen.joinToString(" | ")}")
+    }
+
+    /**
+     * Ladenie (adb SCREEN_LOG --ez windows true): čo služba vidí teraz, po novom načítaní okien, bez ich sledovania
+     * a po jeho zapnutí. False, ak už niečo beží.
+     */
+    fun logWindows(): Boolean = startThread {
+        plog("okná teraz: ${Nodes.describeWindows(service)}")
+        Nodes.reloadWindows(service)
+        plog("okná po načítaní: ${Nodes.describeWindows(service)}")
+        val off = Nodes.trackWindows(service, false)
+        sleepStoppable(800)
+        plog("okná bez sledovania ($off): ${Nodes.describeWindows(service)}")
+        val on = Nodes.trackWindows(service, true)
+        sleepStoppable(800)
+        plog("okná po zapnutí ($on): ${Nodes.describeWindows(service)}")
     }
 
     /** Ladenie (adb SCREEN_LOG): strom okien aplikácie [pkg] do logu, bez zásahu do obrazovky. */
@@ -2175,9 +2281,13 @@ class Replayer(
 
     /**
      * Skúška nahratia (adb UPLOAD_TEST): najnovší diel sady, celý postup; pri [dry] sa na Upload/Share neklikne a koncept sa zahodí.
-     * TikTok sa skúša vždy len nanečisto.
+     * TikTok sa skúša vždy len nanečisto. [blind] 1 alebo 2 = skúška so starým zoznamom okien (pozri [Nodes.fakeBlind]).
      */
-    fun uploadTest(platform: String, set: String, dry: Boolean, url: String? = null, title: String? = null, caption: String? = null): Boolean = startThread {
+    fun uploadTest(
+        platform: String, set: String, dry: Boolean, url: String? = null, title: String? = null, caption: String? = null, blind: Int = 0,
+    ): Boolean = startThread {
+        simulated = blind != 0
+        Nodes.fakeBlind = blind
         val ch = channels.firstOrNull { it.dropKey == set }
         val ep = try {
             if (ch != null && !url.isNullOrBlank()) {
@@ -2241,6 +2351,13 @@ class Replayer(
     private fun launchApp(pkg: String): Boolean {
         // Mimo nabíjačky obrazovka počas behu zhasne; bez nej appky nevidno (20. 12.: „karta You sa nenašla").
         if (!AutoRun.ensureScreenOn(service)) plog("obrazovka nesvieti alebo je zamknutá")
+        if (!startApp(pkg)) return false
+        // Keď appku nevidno ani potom, zistí to volajúci (hľadá svoj prvok, zapíše obrazovku a skúsi to znova).
+        ensureSeen(if (pkg == YT) "YouTube" else "Instagram", { startApp(pkg) }) { Nodes.packageRoots(service, pkg) }
+        return true
+    }
+
+    private fun startApp(pkg: String): Boolean {
         val i = service.packageManager.getLaunchIntentForPackage(pkg) ?: return false
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         return try {

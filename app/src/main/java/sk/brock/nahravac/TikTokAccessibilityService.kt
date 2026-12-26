@@ -135,11 +135,20 @@ class TikTokAccessibilityService : AccessibilityService() {
         replayer?.logTree(pkg)
     }
 
-    /** Skúšobné nahratie dielu z mobilu na YouTube/Instagram (adb UPLOAD_TEST); False, ak je služba zaneprázdnená. */
-    fun uploadTest(platform: String, set: String, dry: Boolean, url: String? = null, title: String? = null, caption: String? = null): Boolean {
+    /** Ladenie: čo služba vidí so sledovaním okien a bez neho (adb SCREEN_LOG --ez windows true); False, ak je zaneprázdnená. */
+    fun logWindows(): Boolean {
         if (isBusy()) return false
         val r = replayer ?: return false
-        return r.uploadTest(platform, set, dry, url, title, caption)
+        return r.logWindows()
+    }
+
+    /** Skúšobné nahratie dielu z mobilu na YouTube/Instagram (adb UPLOAD_TEST); False, ak je služba zaneprázdnená. */
+    fun uploadTest(
+        platform: String, set: String, dry: Boolean, url: String? = null, title: String? = null, caption: String? = null, blind: Int = 0,
+    ): Boolean {
+        if (isBusy()) return false
+        val r = replayer ?: return false
+        return r.uploadTest(platform, set, dry, url, title, caption, blind)
     }
 
     /** Odošle Instagram/YouTube príspevky do kampaní; False, ak je služba zaneprázdnená. */

@@ -52,6 +52,7 @@ Učenie sa dá spustiť aj ručne: pri diele **Viac možností** → **Naučiť 
 - Pole popisu vyplní sama a pred Post sa nikdy nepýta (od 0.5.2 bez možnosti potvrdenia). Ak popis nie je na obrazovke, vloží ho znova; bez popisu (kredit hudby) nikdy neuverejní.
 - **Vyskakovacie okná:** ak obrazovka dlhšie ako 4 s nesedí, appka každé ~3 s skúsi zavrieť okno tlačidlom s presným textom Not now, Nie teraz, Teraz nie, Later, Neskôr, Skip, Preskočiť, Got it, Rozumiem, Close, Zavrieť alebo Dismiss. Ak si také okno zatvoril pri učení a pri prehrávaní sa neukáže, krok sa ticho preskočí.
 - **Bez obsluhy (od 0.5.0):** appka sa počas nahrávania nikdy nepýta. Kým beží, obrazovka nezhasne. Stratený ťuk (predošlá obrazovka svieti 8 s bez zmeny) zopakuje najviac 2×; v galérii ťukne na video až po načítaní náhľadov. Keď sa krok nenájde, uloží diagnostiku a skúsi celý kanál znova od spustenia TikToku (3 pokusy); sťahovanie skúša 3×. Účet prepína cez meno v hlavičke profilu (aj keď je prihlásený cudzí účet), až potom naučenou cestou; 2 pokusy. Kanál, ktorý nevyšiel, preskočí a na konci ho skúsi ešte raz (2. kolo). Na konci ukáže „Hotovo: N z M“ a ktoré kanály sa nepodarili. Po ťuku na Uverejniť sa kanál už nikdy neopakuje (ani po Stop): keď TikTok uverejnenie nepotvrdí, kanál je označený ako hotový a v súhrne je pod „Neoverené, pozri profil“ – video sa tak nikdy neuverejní dvakrát. Kanál bez popisu sa preskočí.
+- **Keď appka nevidí, čo spustila (od 0.12.2-clip):** po prebudení tmavej obrazovky (mobil mimo nabíjačky) systém občas dával službe starý zoznam okien a celý beh zlyhal („karta You sa nenašla“, „profile_tab sa nenašiel“, „Nepodarilo sa prepnúť“). Po každom spustení TikToku, YouTube, Instagramu a Chromu preto počká, kým ich naozaj vidí. Ak nie, zoznam okien načíta znova; ak nepomôže ani to, sledovanie okien do konca behu vypne a appku spustí ešte raz. Čo pomohlo, je v `posted.jsonl` ako riadok `note`.
 
 ## Stav v appke
 
@@ -65,7 +66,9 @@ Učenie sa dá spustiť aj ručne: pri diele **Viac možností** → **Naučiť 
 
 ## Diagnostika
 
-Keď sa krok nenájde alebo sa nepodarí prepnúť účet, appka uloží súbor `Download/TikTokNahravac/diag-<dátum-čas>.json` (Android 10+): ktorý krok, podpis obrazovky a zoznam viditeľných prvkov TikToku (text, popis, trieda, poloha). Tlačidlo **Diagnostika** dole v appke pošle posledných 5 súborov (WhatsApp, Gmail…), aby sa dal postup opraviť bez telefónu v ruke.
+Keď sa krok nenájde alebo sa nepodarí prepnúť účet, appka uloží súbor `Download/TikTokNahravac/diag-<dátum-čas>.json` (Android 10+): ktorý krok, podpis obrazovky a zoznam viditeľných prvkov TikToku (text, popis, trieda, poloha). Tlačidlo **Diagnostika** dole v appke pošle posledných 5 súborov (WhatsApp, Gmail…), aby sa dal postup opraviť bez telefónu v ruke. Pole `windows` hovorí, ktoré okná služba v tej chvíli videla.
+
+Ladenie cez USB: `… -a sk.brock.nahravac.SCREEN_LOG --ez windows true` vypíše do logu okná teraz, po novom načítaní, bez sledovania a po jeho zapnutí. `… -a sk.brock.nahravac.UPLOAD_TEST … --ei blind 1` (alebo `2`) napodobní starý zoznam okien, ktorý opraví nové načítanie (alebo až vypnuté sledovanie).
 
 ## Formát channels.json
 

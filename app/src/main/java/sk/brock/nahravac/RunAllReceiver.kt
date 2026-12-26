@@ -74,11 +74,11 @@ class RunAllShellReceiver : RunAllReceiver() {
         const val ACTION_SUBMIT_TEST = "sk.brock.nahravac.SUBMIT_TEST"
         /** Okamžitá kontrola príspevkov na odoslanie do kampane (Instagram/YouTube). */
         const val ACTION_SUBMITS_CHECK = "sk.brock.nahravac.SUBMITS_CHECK"
-        /** Skúška nahratia z mobilu: extras platform (youtube|instagram|tiktok; tiktok vždy len nanečisto), set (chatdiff|clutchdiff), dry (default true); voliteľne url/title/caption, keď feed nemá diel. */
+        /** Skúška nahratia z mobilu: extras platform (youtube|instagram|tiktok; tiktok vždy len nanečisto), set (chatdiff|clutchdiff), dry (default true); voliteľne url/title/caption, keď feed nemá diel; blind (1|2) = napodobní starý zoznam okien po prebudení obrazovky. */
         const val ACTION_UPLOAD_TEST = "sk.brock.nahravac.UPLOAD_TEST"
         /** Výpis do logu, čo a v akom poradí by išlo teraz (odkazy, diely, dôvody); nič nenahráva ani neodosiela. */
         const val ACTION_PLAN = "sk.brock.nahravac.PLAN"
-        /** Ladenie: strom okien balíka (extra pkg) do logu. */
+        /** Ladenie: strom okien balíka (extra pkg) do logu; s extra windows=true len zoznam okien, aj po novom načítaní a bez sledovania. */
         const val ACTION_SCREEN_LOG = "sk.brock.nahravac.SCREEN_LOG"
         const val ACTION_AUTO_ON = "sk.brock.nahravac.AUTO_ON"
         const val ACTION_AUTO_OFF = "sk.brock.nahravac.AUTO_OFF"
@@ -106,7 +106,12 @@ class RunAllShellReceiver : RunAllReceiver() {
                 return
             }
             ACTION_SCREEN_LOG -> {
-                TikTokAccessibilityService.instance?.logTree(intent?.getStringExtra("pkg") ?: "com.google.android.youtube")
+                val svc0 = TikTokAccessibilityService.instance
+                if (intent?.getBooleanExtra("windows", false) == true) {
+                    if (svc0?.logWindows() != true) Log.w(TAG, "SCREEN_LOG: sluzba je vypnuta alebo zaneprazdnena")
+                } else {
+                    svc0?.logTree(intent?.getStringExtra("pkg") ?: "com.google.android.youtube")
+                }
                 return
             }
             ACTION_UPLOAD_TEST -> {
@@ -118,7 +123,7 @@ class RunAllShellReceiver : RunAllReceiver() {
                     Log.w(TAG, "UPLOAD_TEST ignorovane: sluzba dostupnosti nie je zapnuta")
                 } else if ((platform !in PhonePosts.PLATFORMS && platform != PhonePosts.TIKTOK) || PhonePosts.target(set) == null) {
                     Log.w(TAG, "UPLOAD_TEST ignorovane: platform (youtube|instagram|tiktok) alebo set (chatdiff|clutchdiff) nesedi")
-                } else if (svc0.uploadTest(platform, set, dry, intent?.getStringExtra("url"), intent?.getStringExtra("title"), intent?.getStringExtra("caption"))) {
+                } else if (svc0.uploadTest(platform, set, dry, intent?.getStringExtra("url"), intent?.getStringExtra("title"), intent?.getStringExtra("caption"), intent?.getIntExtra("blind", 0) ?: 0)) {
                     Log.i(TAG, "UPLOAD_TEST: spustene ($platform $set dry=$dry)")
                 } else {
                     Log.w(TAG, "UPLOAD_TEST: sluzba je zaneprazdnena")
