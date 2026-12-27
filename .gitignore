@@ -1,0 +1,21 @@
+# Gradle
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Android artefakty a kluce (nikdy necommitovat)
+*.apk
+*.aab
+*.jks
+*.keystore
+# Vynimka: verejny "debug" kluc (heslo "android"), ktory zabezpecuje plynule aktualizacie APK.
+!app/debug.keystore

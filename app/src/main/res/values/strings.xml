@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nahrávač Hudba</string>
+    <string name="a11y_label">Nahrávač Hudba</string>
+    <string name="a11y_description">Nahráva vaše videá do TikToku, Instagramu a YouTube a pridáva k nim zvuk. Číta obrazovku a ťuká za vás. Po inštalácii je v skúšobnom režime a nič neposiela.</string>
+</resources>
