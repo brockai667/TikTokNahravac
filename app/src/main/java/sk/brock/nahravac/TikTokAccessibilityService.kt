@@ -124,10 +124,10 @@ class TikTokAccessibilityService : AccessibilityService() {
     }
 
     /** Skúšobné odoslanie do kampane (len postup Content Rewards v Chrome); False, ak je služba zaneprázdnená. */
-    fun submitTest(url: String, caption: String, account: String, dry: Boolean, link: String? = null): Boolean {
+    fun submitTest(url: String, caption: String, account: String, dry: Boolean, link: String? = null, notice: String? = null): Boolean {
         if (isBusy()) return false
         val r = replayer ?: return false
-        return r.submitTest(url, caption, account, dry, link)
+        return r.submitTest(url, caption, account, dry, link, notice)
     }
 
     /** Ladenie: strom okien balíka [pkg] do logu (adb SCREEN_LOG). */

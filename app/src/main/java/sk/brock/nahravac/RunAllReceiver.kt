@@ -168,7 +168,7 @@ class RunAllShellReceiver : RunAllReceiver() {
             Log.w(TAG, "SUBMIT_TEST ignorovane: chyba url, account alebo caption (pri link netreba caption)")
             return
         }
-        if (svc.submitTest(url, caption, account, dry, link)) {
+        if (svc.submitTest(url, caption, account, dry, link, intent.getStringExtra("notice"))) {
             Log.i(TAG, "SUBMIT_TEST: spustene (dry=$dry)")
         } else {
             Log.w(TAG, "SUBMIT_TEST: sluzba je zaneprazdnena")

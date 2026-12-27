@@ -223,6 +223,20 @@ object Repo {
         return out
     }
 
+    /** Kľúč `notices` navrchu feedu: pokyny kampaní „Before you submit“, ktoré sme čítali a appka ich smie potvrdiť. */
+    fun fetchNotices(ctx: Context): List<String> {
+        val urls = loadChannels(ctx).filter { isSupported(it) && it.format == FORMAT_DROP }.map { it.stateUrl }.distinct()
+        return urls.flatMap { u ->
+            try {
+                val arr = JSONObject(httpGet(u)).optJSONArray("notices")
+                if (arr == null) emptyList() else (0 until arr.length()).map { arr.optString(it) }
+            } catch (e: Exception) {
+                android.util.Log.w("NahravacRunAll", "notices: ${e.javaClass.simpleName}: ${e.message}")
+                emptyList()
+            }
+        }
+    }
+
     /** Zoznam `submits` z feedov všetkých "drop" kanálov (kľúč môže chýbať; chyba jedného feedu nezhodí ostatné). */
     fun fetchSubmits(ctx: Context): List<Submit> {
         val out = LinkedHashMap<String, Submit>()

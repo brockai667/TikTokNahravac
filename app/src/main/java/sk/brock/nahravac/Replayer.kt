@@ -156,6 +156,8 @@ class Replayer(
         private const val SUBMIT_BUTTON_WAIT_MS = 25_000L
         private const val CHOOSE_WAIT_MS = 15_000L
         private const val RESULT_WAIT_MS = 20_000L
+        /** „Hold to confirm“ chce podržať 1 s. */
+        private const val HOLD_MS = 1_800L
         private const val CLS_BUTTON = "android.widget.Button"
         private const val CLS_TOGGLE = "android.widget.ToggleButton"
         private const val CLS_CHECKBOX = "android.widget.CheckBox"
@@ -343,8 +345,13 @@ class Replayer(
         Diag.appendPhonePost(service, ep, PhonePosts.TIKTOK, false, if (sent) "odoslané, neoverené ($why)" else why, false)
     }
 
+    /** Pokyn kampane povolený len pre skúšku (extra `notice`), kým nie je vo feede. */
+    @Volatile
+    private var testNotice: String? = null
+
     /** Skúška odoslania do kampane (adb SUBMIT_TEST): 1 pokus, bez čakania 60 s; po skončení domček. */
-    fun submitTest(url: String, caption: String, account: String, dry: Boolean, link: String? = null): Boolean = startThread {
+    fun submitTest(url: String, caption: String, account: String, dry: Boolean, link: String? = null, notice: String? = null): Boolean = startThread {
+        testNotice = notice
         val acct = account.trim().removePrefix("@")
         val r = if (link == "instagram") {
             submitInstagram(Submit("test", "instagram", acct, caption, null, null, url, null), dry)
@@ -353,6 +360,7 @@ class Replayer(
         } else {
             submitCampaign("test", acct, url, caption, acct, 1, dry)
         }
+        testNotice = null
         overlay.show("Kampaň (skúška${if (dry) ", dry" else ""}): ${if (r.ok) "OK" else "zlyhalo"} – ${r.reason}")
         overlay.hideAfter(8_000)
         if (!stopped) service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
@@ -1091,7 +1099,43 @@ class Replayer(
         }
         overlay.show("Kampaň: $label – otváram výber klipov…", stopButton())
         tap(open)
+        return passNotice(label)
+    }
+
+    /**
+     * Niektoré kampane (27. 12. BOXABL) ukážu pred dialógom pokyn „Before you submit“ s tlačidlom „Hold to confirm“ (podržať 1 s).
+     * Potvrdí sa len text, ktorý sme čítali ([Repo.fetchNotices]); pri inom sa nič nepotvrdí a text je v dôvode zlyhania.
+     * null = ide sa ďalej (či sa dialóg naozaj otvoril, zistí volajúci).
+     */
+    private fun passNotice(label: String): SubmitResult? {
+        fun holdButton(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? =
+            nodes.firstOrNull { cls(it) == CLS_BUTTON && txt(it) == "Hold to confirm" && onScreen(it) }
+        fun plain(s: String): String = s.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+        val first = pollChrome(CHOOSE_WAIT_MS) { holdButton(it) ?: findRequirementsBox(it) } ?: return null
+        if (cls(first) != CLS_BUTTON) return null
+        sleepStoppable(1_200)                                        // okno sa ešte vysúva
+        val text = noticeText(chromeNodes())
+        clog("$label: pokyn pred odoslaním: $text")
+        val known = (Repo.fetchNotices(service) + listOfNotNull(testNotice)).map { plain(it) }
+        if (text.isEmpty() || plain(text) !in known) return failClosing("kampaň chce potvrdiť pokyn, ktorý sme nečítali: ${text.take(200)}")
+        overlay.show("Kampaň: $label – potvrdzujem pokyn kampane…", stopButton())
+        for (ms in longArrayOf(HOLD_MS, 2 * HOLD_MS)) {
+            if (stopped) return failClosing("zastavené")
+            pressNode(holdButton(chromeNodes()) ?: break, ms)
+            if (pollChrome(6_000L) { findRequirementsBox(it) } != null) break
+        }
         return null
+    }
+
+    /** Text pokynu: uzly medzi nadpisom „Before you submit“ a vetou „Hold the button…“, bez riadka „Updated …“. */
+    private fun noticeText(nodes: List<AccessibilityNodeInfo>): String {
+        val from = nodes.indexOfFirst { txt(it) == "Before you submit" }
+        if (from < 0) return ""
+        return nodes.drop(from + 1).mapNotNull { txt(it)?.trim() }
+            .takeWhile { !it.startsWith("Hold ") }
+            .filter { it.isNotEmpty() && !it.startsWith("Updated ") }
+            .distinct().joinToString(" ") { norm(it) }
     }
 
     /** Zaškrtne „I've read the requirements“; null = zaškrtnuté, inak dôvod zlyhania. */
