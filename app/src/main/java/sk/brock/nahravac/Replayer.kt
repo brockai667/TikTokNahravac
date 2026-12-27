@@ -2752,28 +2752,47 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
     private fun ytDescription(ed: AccessibilityNodeInfo, caption: String, dry: Boolean): Boolean {
         val m = MENTION.find(caption) ?: return setNodeText(ed, caption)
         fun plain(s: CharSequence?) = (s ?: "").toString().replace('\u00a0', ' ').filter { it.category != CharCategory.FORMAT }
-        click(ed)
-        sleepStoppable(800)
-        if (setNodeText(ed, caption.substring(0, m.range.first))) {
-            val typed = Nodes.typeText(service, m.value)
-            val row = if (!typed) null else pollApp(YT, 8_000L) { nodes ->
-                nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> plain(l).split(WHITESPACE).any { it.equals(m.value, ignoreCase = true) } } }
-            }
-            if (dry) logTreeNow(YT)
+        fun inField(): String {
             ed.refresh()
-            plog("yt: ponuka pre ${m.value} (písanie $typed, v poli „${plain(ed.text).takeLast(12)}“): ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
-            if (row != null) {
-                click(row)
-                sleepStoppable(1_200)
-                Nodes.copyToClipboard(service, caption.substring(m.range.last + 1))
-                ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                sleepStoppable(800)
-                ed.refresh()
-                val all = plain(ed.text)
-                val ok = norm(all).equals(norm(caption), ignoreCase = true)
-                plog("yt: označenie ${m.value} ${if (ok) "vložené" else "sa nepodarilo, ostáva text; bolo: ${norm(all)}"}")
-                if (ok) return true
+            return plain(ed.text)
+        }
+        Nodes.allowTyping(service, true)
+        try {
+            sleepStoppable(1_500)
+            click(ed)
+            sleepStoppable(800)
+            if (setNodeText(ed, caption.substring(0, m.range.first))) {
+                sleepStoppable(700)
+                val typed = Nodes.typeText(service, m.value)
+                sleepStoppable(500)
+                plog("yt: písanie $typed, v poli „${inField().takeLast(14)}“")
+                if (!inField().endsWith(m.value)) {
+                    for (c in m.value) {
+                        Nodes.copyToClipboard(service, c.toString())
+                        ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                        sleepStoppable(300)
+                    }
+                    plog("yt: vkladanie po písmenách, v poli „${inField().takeLast(14)}“")
+                }
+                val row = pollApp(YT, 8_000L) { nodes ->
+                    nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> plain(l).split(WHITESPACE).any { it.equals(m.value, ignoreCase = true) } } }
+                }
+                if (dry) logTreeNow(YT)
+                plog("yt: ponuka pre ${m.value}: ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
+                if (row != null) {
+                    click(row)
+                    sleepStoppable(1_200)
+                    Nodes.copyToClipboard(service, caption.substring(m.range.last + 1))
+                    ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    sleepStoppable(800)
+                    val all = norm(inField())
+                    val ok = all.equals(norm(caption), ignoreCase = true)
+                    plog("yt: označenie ${m.value} ${if (ok) "vložené" else "sa nepodarilo, ostáva text; bolo: $all"}")
+                    if (ok) return true
+                }
             }
+        } finally {
+            Nodes.allowTyping(service, false)
         }
         return setNodeText(ed, caption)
     }

@@ -540,20 +540,24 @@ object Nodes {
     }
 
     /**
-     * Napíše [text] po písmenách tam, kde je kurzor, ako klávesnica (Android 13+): na text vložený naraz YouTube ponuku
-     * kanálov neukáže. Právo písať má služba zapnuté len na ten čas. Blokuje.
+     * Povolí alebo zakáže službe písať ako klávesnica (Android 13+). Zapnúť treba skôr, než sa text v poli zmení,
+     * inak systém jej písmená zahodí.
      */
-    fun typeText(service: AccessibilityService, text: String): Boolean {
-        if (Build.VERSION.SDK_INT < 33) return false
-        fun allow(on: Boolean) {
+    fun allowTyping(service: AccessibilityService, on: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        try {
             val info: AccessibilityServiceInfo = service.serviceInfo ?: return
             val flag = AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
             info.flags = if (on) (info.flags or flag) else (info.flags and flag.inv())
             service.serviceInfo = info
+        } catch (e: Exception) {
         }
+    }
+
+    /** Napíše [text] po písmenách tam, kde je kurzor; na text vložený naraz YouTube ponuku kanálov neukáže. Treba [allowTyping]. Blokuje. */
+    fun typeText(service: AccessibilityService, text: String): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
         return try {
-            allow(true)
-            SystemClock.sleep(1_500)                                 // systém pole po zapnutí pripojí nanovo, prvé spojenie hneď prestane platiť
             for (c in text) {
                 val field = service.inputMethod?.currentInputConnection ?: return false
                 field.commitText(c.toString(), 1, null)
@@ -562,11 +566,6 @@ object Nodes {
             true
         } catch (e: Exception) {
             false
-        } finally {
-            try {
-                allow(false)
-            } catch (e: Exception) {
-            }
         }
     }
 
