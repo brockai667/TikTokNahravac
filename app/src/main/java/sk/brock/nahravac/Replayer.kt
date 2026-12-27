@@ -1225,23 +1225,25 @@ class Replayer(
     private val SIGNAL_TEXT = "Posted within the last 30 minutes"
     private val STATIC_TEXTS = listOf("Choose clips", "No new clips yet", "Submit clip", SIGNAL_TEXT, "read the requirements", "can't be submitted")
 
-    /** Nájde odkaz v RSS kanála a odošle ho do kampane; výsledok ide do submitted.jsonl. */
+    /** Nájde odkaz v RSS alebo na stránke kanála a odošle ho do kampane; výsledok ide do submitted.jsonl. */
     private fun submitYoutube(s: Submit): SubmitResult {
         val channelId = s.ytChannelId
         val wanted = s.title ?: s.caption
         val acct = s.account.removePrefix("@")
-        val link = try {
+        val found = try {
             if (channelId == null) null else Repo.findYoutubeShort(channelId, wanted)
         } catch (e: Exception) {
-            clog("${s.id}: RSS zlyhalo: ${e.javaClass.simpleName}: ${e.message}")
+            clog("${s.id}: hľadanie odkazu zlyhalo: ${e.javaClass.simpleName}: ${e.message}")
             null
         }
-        if (link == null) {
-            val r = fail(if (channelId == null) "chýba yt_channel_id" else "odkaz na YouTube Short sa v RSS nenašiel")
+        if (found == null) {
+            val r = fail(if (channelId == null) "chýba yt_channel_id" else "odkaz na YouTube Short sa nenašiel v RSS ani na stránke kanála")
             Diag.appendSubmitted(service, s.id, acct, s.campaignUrl, false, r.reason, false, s.id, "youtube")
             return r
         }
-        return submitLink(s.id, s.campaignUrl, link, false, s.id, "youtube", acct)
+        clog("${s.id}: odkaz ukázal zdroj ${found.source}")
+        if (found.source != Repo.SOURCE_FEED) Diag.appendNote(service, "${s.id}: odkaz ukázala ${found.source}, RSS ešte nie")
+        return submitLink(s.id, s.campaignUrl, found.url, false, s.id, "youtube", acct)
     }
 
     /** Odošle odkaz [link] do kampane [url] (len https://www.youtube.com/shorts/…); [dry] = bez kliknutia na odoslanie. */

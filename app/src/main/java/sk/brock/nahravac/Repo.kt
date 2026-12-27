@@ -247,35 +247,68 @@ object Repo {
         return out.values.toList()
     }
 
+    /** Short nájdený podľa názvu; [source] = kde sa ukázal (do logu). */
+    class FoundShort(val url: String, val source: String)
+
+    const val SOURCE_FEED = "RSS"
+    private const val SOURCE_PAGE = "stránka kanála"
+
     /**
-     * Odkaz na YouTube Short z verejného RSS kanála: záznam, ktorého názov (po normalizácii medzier) začína prvými
-     * 40 znakmi [wanted] a ktorý je publikovaný najviac 45 min dozadu. Nenájdené = null. Volať mimo hlavného vlákna.
+     * Odkaz na práve vydaný YouTube Short: názov (po normalizácii medzier) začína prvými 40 znakmi [wanted].
+     * Najprv verejný RSS kanál (publikované najviac 45 min dozadu). Ten nové video občas ukáže až po pol hodine, keď ho
+     * kampaň už neberie, preto sa hľadá aj na verejnej stránke kanála ([youtubePage]). Tá čas vydania nemá, takže video,
+     * ktoré je podľa RSS staršie, sa vynechá. Nenájdené = null. Volať mimo hlavného vlákna.
      */
-    fun findYoutubeShort(channelId: String, wanted: String): String? {
+    fun findYoutubeShort(channelId: String, wanted: String): FoundShort? {
         val ws = Regex("[\\s\\u00A0]+")
         var prefix = wanted.replace(ws, " ").trim().take(40)
         if (prefix.isNotEmpty() && prefix.last().isHighSurrogate()) prefix = prefix.dropLast(1)
         if (prefix.isEmpty()) return null
-        val body = httpGet("https://www.youtube.com/feeds/videos.xml?channel_id=" + java.net.URLEncoder.encode(channelId, "UTF-8"))
-        val f = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        val old = HashSet<String>()
+        var feedError: Exception? = null
         try {
-            f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            val body = httpGet("https://www.youtube.com/feeds/videos.xml?channel_id=" + java.net.URLEncoder.encode(channelId, "UTF-8"))
+            val f = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            try {
+                f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            } catch (e: Exception) {
+            }
+            val doc = f.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(body)))
+            val entries = doc.getElementsByTagName("entry")
+            val now = Instant.now()
+            for (i in 0 until entries.length) {
+                val e = entries.item(i) as? org.w3c.dom.Element ?: continue
+                fun child(tag: String) = e.getElementsByTagName(tag).item(0)?.textContent?.trim()
+                val title = child("title")?.replace(ws, " ")?.trim() ?: continue
+                val pub = instantOf(child("published")) ?: continue
+                val videoId = child("yt:videoId")?.takeIf { Regex("[A-Za-z0-9_-]{6,20}").matches(it) } ?: continue
+                if (pub.isBefore(now.minusSeconds(45 * 60L))) {
+                    old.add(videoId)
+                    continue
+                }
+                if (title.startsWith(prefix)) return FoundShort("https://www.youtube.com/shorts/$videoId", SOURCE_FEED)
+            }
         } catch (e: Exception) {
+            feedError = e
         }
-        val doc = f.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(body)))
-        val entries = doc.getElementsByTagName("entry")
-        val now = Instant.now()
-        for (i in 0 until entries.length) {
-            val e = entries.item(i) as? org.w3c.dom.Element ?: continue
-            fun child(tag: String) = e.getElementsByTagName(tag).item(0)?.textContent?.trim()
-            val title = child("title")?.replace(ws, " ")?.trim() ?: continue
-            val pub = instantOf(child("published")) ?: continue
-            val videoId = child("yt:videoId")?.takeIf { Regex("[A-Za-z0-9_-]{6,20}").matches(it) } ?: continue
-            if (!title.startsWith(prefix)) continue
-            if (pub.isBefore(now.minusSeconds(45 * 60L))) continue
-            return "https://www.youtube.com/shorts/$videoId"
-        }
+        val hit = youtubePage(channelId).firstOrNull { it.first !in old && it.second.replace(ws, " ").trim().startsWith(prefix) }
+        if (hit != null) return FoundShort("https://www.youtube.com/shorts/${hit.first}", SOURCE_PAGE)
+        feedError?.let { throw it }
         return null
+    }
+
+    /** Najnovšie Shorts z verejnej stránky kanála (najnovšie prvé): id a text „názov, počet videní – prehrať…“. Volať mimo hlavného vlákna. */
+    fun youtubePage(channelId: String, limit: Int = 3): List<Pair<String, String>> {
+        val body = httpGet("https://www.youtube.com/channel/" + java.net.URLEncoder.encode(channelId, "UTF-8") + "/shorts")
+        val re = Regex("shorts-shelf-item-([A-Za-z0-9_-]{11})\",\"accessibilityText\":\"((?:[^\"\\\\]|\\\\.)*)\"")
+        return re.findAll(body).take(limit).map { m ->
+            val text = try {
+                JSONObject("{\"d\":\"" + m.groupValues[2] + "\"}").getString("d")
+            } catch (e: Exception) {
+                m.groupValues[2]
+            }
+            m.groupValues[1] to text
+        }.toList()
     }
 
     /**

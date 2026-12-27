@@ -80,6 +80,8 @@ class RunAllShellReceiver : RunAllReceiver() {
         const val ACTION_PLAN = "sk.brock.nahravac.PLAN"
         /** Ladenie: strom okien balíka (extra pkg) do logu; s extra windows=true len zoznam okien, aj po novom načítaní a bez sledovania. */
         const val ACTION_SCREEN_LOG = "sk.brock.nahravac.SCREEN_LOG"
+        /** Ladenie: tri najnovšie Shorts kanála (extra channel = id kanála YouTube) podľa RSS a podľa verejnej stránky, do logu; nič neodosiela. */
+        const val ACTION_FIND_SHORT = "sk.brock.nahravac.FIND_SHORT"
         const val ACTION_AUTO_ON = "sk.brock.nahravac.AUTO_ON"
         const val ACTION_AUTO_OFF = "sk.brock.nahravac.AUTO_OFF"
         const val ACTION_AUTO_CHECK = "sk.brock.nahravac.AUTO_CHECK"
@@ -103,6 +105,22 @@ class RunAllShellReceiver : RunAllReceiver() {
             }
             ACTION_PLAN -> {
                 AutoRun.plan(context)
+                return
+            }
+            ACTION_FIND_SHORT -> {
+                val channel = intent?.getStringExtra("channel")?.trim() ?: ""
+                Thread {
+                    fun show(name: String, read: () -> List<Pair<String, String>>) {
+                        val line = try {
+                            read().take(3).joinToString(" | ") { "${it.first} ${it.second.take(60)}" }.ifEmpty { "(nič)" }
+                        } catch (e: Exception) {
+                            "zlyhalo: ${e.javaClass.simpleName}: ${e.message}"
+                        }
+                        Log.i(TAG, "FIND_SHORT $name: $line")
+                    }
+                    show("RSS") { Repo.youtubeViews(channel).map { it.id to it.title } }
+                    show("stránka") { Repo.youtubePage(channel) }
+                }.start()
                 return
             }
             ACTION_SCREEN_LOG -> {
