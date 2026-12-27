@@ -2748,29 +2748,27 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
         return if (pollApp(YT, 4_000L) { yesOn(it) } != null) null else "voľba Yes sa nedá overiť ako zvolená"
     }
 
-    /** Zapíše popis; z „@ucet“ sa stane odkaz len výberom kanála z ponuky, ktorá sa ukáže pri písaní. Bez nej ostane text. */
+    /** Zapíše popis; z „@ucet“ sa stane odkaz len výberom kanála z ponuky, ktorá sa ukáže pri písaní po písmenách. Bez nej ostane text. */
     private fun ytDescription(ed: AccessibilityNodeInfo, caption: String, dry: Boolean): Boolean {
         val m = MENTION.find(caption) ?: return setNodeText(ed, caption)
-        fun paste(text: String): String {                            // ako z klávesnice; na ACTION_SET_TEXT sa ponuka neukáže
-            Nodes.copyToClipboard(service, text)
-            ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-            sleepStoppable(800)
-            ed.refresh()
-            return (ed.text?.toString() ?: "").replace('\u00a0', ' ').filter { it.category != CharCategory.FORMAT }
-        }
+        fun plain(s: CharSequence?) = (s ?: "").toString().replace('\u00a0', ' ').filter { it.category != CharCategory.FORMAT }
         click(ed)
         sleepStoppable(800)
         if (setNodeText(ed, caption.substring(0, m.range.first))) {
-            paste(m.value)
-            val row = pollApp(YT, 8_000L) { nodes ->
-                nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> MENTION.findAll(l).any { it.value.equals(m.value, ignoreCase = true) } } }
+            val typed = Nodes.typeText(service, m.value)
+            val row = if (!typed) null else pollApp(YT, 8_000L) { nodes ->
+                nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> plain(l).split(WHITESPACE).any { it.equals(m.value, ignoreCase = true) } } }
             }
             if (dry) logTreeNow(YT)
-            plog("yt: ponuka pre ${m.value}: ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
+            plog("yt: ponuka pre ${m.value} (písanie ${if (typed) "ide" else "nejde"}): ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
             if (row != null) {
                 click(row)
                 sleepStoppable(1_200)
-                val all = paste(caption.substring(m.range.last + 1))
+                Nodes.copyToClipboard(service, caption.substring(m.range.last + 1))
+                ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                sleepStoppable(800)
+                ed.refresh()
+                val all = plain(ed.text)
                 val ok = norm(all).equals(norm(caption), ignoreCase = true)
                 plog("yt: označenie ${m.value} ${if (ok) "vložené" else "sa nepodarilo, ostáva text; bolo: ${norm(all)}"}")
                 if (ok) return true

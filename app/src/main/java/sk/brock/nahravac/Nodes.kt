@@ -539,6 +539,41 @@ object Nodes {
         }
     }
 
+    /**
+     * Napíše [text] po písmenách tam, kde je kurzor, ako klávesnica (Android 13+): na text vložený naraz YouTube ponuku
+     * kanálov neukáže. Právo písať má služba zapnuté len na ten čas. Blokuje.
+     */
+    fun typeText(service: AccessibilityService, text: String): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        fun allow(on: Boolean) {
+            val info: AccessibilityServiceInfo = service.serviceInfo ?: return
+            val flag = AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
+            info.flags = if (on) (info.flags or flag) else (info.flags and flag.inv())
+            service.serviceInfo = info
+        }
+        return try {
+            allow(true)
+            var field = service.inputMethod?.currentInputConnection
+            val end = SystemClock.uptimeMillis() + 4_000L
+            while (field == null && SystemClock.uptimeMillis() < end) {
+                SystemClock.sleep(200)
+                field = service.inputMethod?.currentInputConnection
+            }
+            for (c in text) {
+                field?.commitText(c.toString(), 1, null)
+                SystemClock.sleep(150)
+            }
+            field != null
+        } catch (e: Exception) {
+            false
+        } finally {
+            try {
+                allow(false)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
     fun copyToClipboard(ctx: Context, text: String) {
         try {
             ctx.getSystemService(ClipboardManager::class.java)
