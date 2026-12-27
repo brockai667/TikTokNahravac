@@ -160,6 +160,7 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
         private const val RESULT_WAIT_MS = 20_000L
         /** „Hold to confirm“ chce podržať 1 s. */
         private const val HOLD_MS = 1_800L
+        private const val MENTION_TRIES = 6
         private const val CLS_BUTTON = "android.widget.Button"
         private const val CLS_TOGGLE = "android.widget.ToggleButton"
         private const val CLS_CHECKBOX = "android.widget.CheckBox"
@@ -1751,10 +1752,21 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
         sleepStoppable(500)
         click(pollNode(TARGET_WAIT_MS) { Nodes.findByLabels(it, listOf("Mention")) } ?: return false)
         val box = pollNode(TARGET_WAIT_MS) { search(it) } ?: return false
-        Nodes.fillText(service, box, tag.removePrefix("@"))
-        val row = pollNode(10_000L) { nodes ->
-            nodes.firstOrNull { it.isVisibleToUser && !it.isEditable && Nodes.ownText(it)?.trim().equals(tag, ignoreCase = true) }
+        // TikTok ukáže správny účet len v niektorom hľadaní, inak samé napodobeniny (27. 12.: asi v jednom z desiatich).
+        var row: AccessibilityNodeInfo? = null
+        var tries = 0
+        while (row == null && tries < MENTION_TRIES && !stopped) {
+            if (tries++ > 0) {
+                Nodes.fillText(service, box, "")
+                sleepStoppable(700)
+            }
+            Nodes.fillText(service, box, tag.removePrefix("@"))
+            sleepStoppable(1_000)
+            row = pollNode(3_500L) { nodes ->
+                nodes.firstOrNull { it.isVisibleToUser && !it.isEditable && Nodes.ownText(it)?.trim().equals(tag, ignoreCase = true) }
+            }
         }
+        plog("tiktok: $tag ${if (row != null) "v ponuke na $tries. hľadanie" else "nie je v ponuke ani na $tries. hľadanie"}")
         if (row != null) click(row)
         val ok = row != null && pollNode(TARGET_WAIT_MS) { nodes ->
             if (search(nodes) != null) null else descriptionField(nodes)?.takeIf { (it.text?.length ?: 0) > before && it.text[pos] == '@' }
@@ -2739,9 +2751,18 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
     /** Zapíše popis; z „@ucet“ sa stane odkaz len výberom kanála z ponuky, ktorá sa ukáže pri písaní. Bez nej ostane text. */
     private fun ytDescription(ed: AccessibilityNodeInfo, caption: String, dry: Boolean): Boolean {
         val m = MENTION.find(caption) ?: return setNodeText(ed, caption)
-        val head = caption.substring(0, m.range.last + 1)
-        if (setNodeText(ed, head)) {
-            val row = pollApp(YT, 6_000L) { nodes ->
+        fun paste(text: String): String {                            // ako z klávesnice; na ACTION_SET_TEXT sa ponuka neukáže
+            Nodes.copyToClipboard(service, text)
+            ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            sleepStoppable(800)
+            ed.refresh()
+            return (ed.text?.toString() ?: "").replace('\u00a0', ' ').filter { it.category != CharCategory.FORMAT }
+        }
+        click(ed)
+        sleepStoppable(800)
+        if (setNodeText(ed, caption.substring(0, m.range.first))) {
+            paste(m.value)
+            val row = pollApp(YT, 8_000L) { nodes ->
                 nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> MENTION.findAll(l).any { it.value.equals(m.value, ignoreCase = true) } } }
             }
             if (dry) logTreeNow(YT)
@@ -2749,15 +2770,10 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
             if (row != null) {
                 click(row)
                 sleepStoppable(1_200)
-                ed.refresh()
-                val picked = ed.text?.toString() ?: ""
-                Nodes.copyToClipboard(service, caption.substring(m.range.last + 1))
-                ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                sleepStoppable(800)
-                ed.refresh()
-                val all = ed.text?.toString() ?: ""
-                plog("yt: po výbere „${picked.takeLast(30)}“, celý popis ${all.length} znakov")
-                if (norm(all).equals(norm(caption), ignoreCase = true)) return true
+                val all = paste(caption.substring(m.range.last + 1))
+                val ok = norm(all).equals(norm(caption), ignoreCase = true)
+                plog("yt: označenie ${m.value} ${if (ok) "vložené" else "sa nepodarilo, ostáva text; bolo: ${norm(all)}"}")
+                if (ok) return true
             }
         }
         return setNodeText(ed, caption)
