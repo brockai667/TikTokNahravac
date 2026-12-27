@@ -336,6 +336,7 @@ object Repo {
         val ws = Regex("[\\s\\u00A0]+")
         var prefix = caption.replace(ws, " ").trim().take(40)
         if (prefix.isNotEmpty() && prefix.last().isHighSurrogate()) prefix = prefix.dropLast(1)
+        prefix = prefix.substringBefore('@').ifBlank { prefix }       // označený účet TikTok ukazuje jeho menom
         if (prefix.isEmpty()) return null
         val body = httpGet("https://www.tiktok.com/embed/@$acct")
         val re = Regex("\"id\":\"(\\d{15,22})\"[^{}]{0,400}?\"desc\":\"((?:[^\"\\\\]|\\\\.)*)\"")

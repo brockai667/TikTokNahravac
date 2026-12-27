@@ -135,6 +135,8 @@ class Replayer(
         private const val POST_PAGE_WAIT_MS = 12_000L
         private const val NEXT_TAPS = 3
         private const val CAPTION_ATTEMPTS = 2
+/** Označenie účtu v popise („@boxabl“); bodka na konci k nemu nepatrí, e-mail to nie je. */
+private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
 
         /** Tlačidlo editora, ktoré vedie na stránku s popisom (nikdy „Your Story“ vedľa neho). */
         private val EDITOR_NEXT = listOf("Next", "Ďalej")
@@ -1616,7 +1618,7 @@ class Replayer(
         if (page == null) return bail("Stránka s popisom sa neotvorila")
 
         step(3, "vkladám popis")
-        if (!writeDescription(caption)) return bail("Popis sa nepodarilo vložiť")
+        if (!writeDescription(caption) || !tiktokMentions(caption)) return bail("Popis sa nepodarilo vložiť")
 
         if (ep.ai) {
             tiktokAiLabel()?.let { return bail("označenie AI sa nepodarilo zapnúť: $it") }
@@ -1708,6 +1710,58 @@ class Replayer(
             runLog.add("3: pokus $attempt nevyšiel (vložené=$filled, klávesnica=$ime)")
         }
         return false
+    }
+
+    /**
+     * „@ucet“ vložené ako text je na TikToku len text; skutočné označenie spraví až tlačidlo „Mention“ a výber účtu (BOXABL ho žiada).
+     * Popis sa vloží bez označení a každé sa vyberie na svojom mieste, od posledného. Keď to nejde, ostane obyčajný text.
+     * False = popis sa už nepodarilo vrátiť.
+     */
+    private fun tiktokMentions(caption: String): Boolean {
+        val places = ArrayList<Pair<Int, String>>()                  // miesto v popise bez označení, účet
+        val plain = StringBuilder()
+        var from = 0
+        for (m in MENTION.findAll(caption)) {
+            plain.append(caption, from, m.range.first)
+            places.add(plain.length to m.value)
+            from = m.range.last + 1
+        }
+        if (places.isEmpty()) return true
+        plain.append(caption.substring(from))
+        val done = writeDescription(plain.toString()) && places.asReversed().all { (pos, tag) -> tiktokMention(pos, tag) }
+        val note = "označenie ${places.joinToString(" ") { it.second }} ${if (done) "vložené" else "sa nepodarilo, ostáva text"}"
+        runLog.add(note)
+        plog("tiktok: $note")
+        return done || (!stopped && writeDescription(caption))
+    }
+
+    /** Vloží na miesto [pos] popisu označenie [tag]: „Mention“, hľadanie, riadok s presne týmto účtom (ponuka je plná napodobenín). */
+    private fun tiktokMention(pos: Int, tag: String): Boolean {
+        fun search(nodes: List<AccessibilityNodeInfo>) = nodes.firstOrNull { n ->
+            n.isVisibleToUser && n.isEditable && listOf(n.text, n.hintText).any { it?.startsWith("Search") == true }
+        }
+        val field = pollNode(TARGET_WAIT_MS) { descriptionField(it) } ?: return false
+        val before = field.text?.length ?: return false
+        val cursor = android.os.Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, pos)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, pos)
+        }
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, cursor)) return false
+        sleepStoppable(500)
+        click(pollNode(TARGET_WAIT_MS) { Nodes.findByLabels(it, listOf("Mention")) } ?: return false)
+        val box = pollNode(TARGET_WAIT_MS) { search(it) } ?: return false
+        Nodes.fillText(service, box, tag.removePrefix("@"))
+        val row = pollNode(10_000L) { nodes ->
+            nodes.firstOrNull { it.isVisibleToUser && !it.isEditable && Nodes.ownText(it)?.trim().equals(tag, ignoreCase = true) }
+        }
+        if (row != null) click(row)
+        val ok = row != null && pollNode(TARGET_WAIT_MS) { nodes ->
+            if (search(nodes) != null) null else descriptionField(nodes)?.takeIf { (it.text?.length ?: 0) > before && it.text[pos] == '@' }
+        } != null
+        for (i in 1..3) if (pollNode(500L) { search(it) } != null) back(1_000)
+        if (Nodes.imeShown(service)) back(1_500)
+        return ok && pollNode(TARGET_WAIT_MS) { postButton(it) } != null
     }
 
     /**
@@ -2003,7 +2057,8 @@ class Replayer(
 
     /** Je v niektorom editovateľnom poli TikToku začiatok (25 znakov) popisu? Prázdny popis = vždy true. */
     private fun captionOnScreen(caption: String): Boolean {
-        val prefix = caption.trim().take(25)
+        // Po „@“ sa text líši: TikTok ukazuje meno označeného účtu.
+        val prefix = caption.trim().take(25).let { it.substringBefore('@').trimEnd().ifEmpty { it } }
         if (prefix.isEmpty()) return true
         return try {
             Nodes.collect(Nodes.tiktokRoots(service)).any { it.isEditable && it.text?.toString()?.contains(prefix) == true }
@@ -2681,6 +2736,33 @@ class Replayer(
         return if (pollApp(YT, 4_000L) { yesOn(it) } != null) null else "voľba Yes sa nedá overiť ako zvolená"
     }
 
+    /** Zapíše popis; z „@ucet“ sa stane odkaz len výberom kanála z ponuky, ktorá sa ukáže pri písaní. Bez nej ostane text. */
+    private fun ytDescription(ed: AccessibilityNodeInfo, caption: String, dry: Boolean): Boolean {
+        val m = MENTION.find(caption) ?: return setNodeText(ed, caption)
+        val head = caption.substring(0, m.range.last + 1)
+        if (setNodeText(ed, head)) {
+            val row = pollApp(YT, 6_000L) { nodes ->
+                nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> MENTION.findAll(l).any { it.value.equals(m.value, ignoreCase = true) } } }
+            }
+            if (dry) logTreeNow(YT)
+            plog("yt: ponuka pre ${m.value}: ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
+            if (row != null) {
+                click(row)
+                sleepStoppable(1_200)
+                ed.refresh()
+                val picked = ed.text?.toString() ?: ""
+                Nodes.copyToClipboard(service, caption.substring(m.range.last + 1))
+                ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                sleepStoppable(800)
+                ed.refresh()
+                val all = ed.text?.toString() ?: ""
+                plog("yt: po výbere „${picked.takeLast(30)}“, celý popis ${all.length} znakov")
+                if (norm(all).equals(norm(caption), ignoreCase = true)) return true
+            }
+        }
+        return setNodeText(ed, caption)
+    }
+
     private fun postYoutube(ep: Episode, uri: Uri, dry: Boolean): SubmitResult {
         val t = PhonePosts.target(ep) ?: return pfail("sada nemá cieľ")
         val name = t.ytName
@@ -2786,7 +2868,7 @@ class Replayer(
             if (ed == null) {
                 plog("yt: pole popisu sa nenašlo, pokračujem bez popisu")
             } else {
-                val ok = setNodeText(ed, caption)
+                val ok = ytDescription(ed, caption, dry)
                 sleepStoppable(500)
                 described = ok
                 plog("yt: popis ${if (ok) "zapísaný" else "sa nezapísal"}")
