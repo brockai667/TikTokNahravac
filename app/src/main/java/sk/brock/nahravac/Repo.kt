@@ -146,6 +146,7 @@ object Repo {
                 platforms = o.optJSONArray("platforms")?.let { arr ->
                     (0 until arr.length()).mapNotNull { arr.optString(it).trim().lowercase(Locale.ROOT).ifEmpty { null } }.toSet()
                 } ?: emptySet(),
+                ai = o.optBoolean("ai", false),
             )
         }
     }

@@ -49,6 +49,8 @@ data class Episode(
     val titles: Map<String, String> = emptyMap(),
     /** Siete, na ktoré diel smie ísť (pole `platforms` vo feede: "tiktok", "youtube", "instagram"); prázdne = všetky. */
     val platforms: Set<String> = emptySet(),
+    /** Klip vytvorený AI (pole `ai` vo feede): pred uverejnením sa musí zapnúť označenie AI, inak sa neuverejní. */
+    val ai: Boolean = false,
 ) {
     fun allows(platform: String): Boolean = platforms.isEmpty() || platform.lowercase(Locale.ROOT) in platforms
 

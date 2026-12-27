@@ -420,7 +420,8 @@ class Replayer(
                 if (stopped) return Outcome.STOPPED
                 continue
             }
-            val outcome = if (steps.isEmpty()) playShare(ep, Downloads.savedUri(service, ep), item.caption) else playUpload(steps, ep, item.caption)
+            // AI klip ide vždy cez zdieľanie: naučený postup označenie AI nezapína.
+            val outcome = if (steps.isEmpty() || ep.ai) playShare(ep, Downloads.savedUri(service, ep), item.caption) else playUpload(steps, ep, item.caption)
             if (outcome != Outcome.SKIPPED) return outcome
         }
         return Outcome.SKIPPED
@@ -1573,6 +1574,12 @@ class Replayer(
         step(3, "vkladám popis")
         if (!writeDescription(caption)) return bail("Popis sa nepodarilo vložiť")
 
+        if (ep.ai) {
+            tiktokAiLabel()?.let { return bail("označenie AI sa nepodarilo zapnúť: $it") }
+            runLog.add("označenie AI zapnuté")
+            plog("tiktok ${ep.id}: označenie AI zapnuté")
+        }
+
         step(4, if (dry) "skúška, na Uverejniť neťukám" else "uverejňujem")
         sleepStoppable(1_000)
         val post = pollNode(TARGET_WAIT_MS) { postButton(it) } ?: return bail("Tlačidlo Uverejniť sa nenašlo")
@@ -1582,6 +1589,50 @@ class Replayer(
         if (dry) return Outcome.DONE
         click(post)
         return afterPost(ep, null, SHARE_STEPS, emptyList())
+    }
+
+    /** Zapne na stránke pred uverejnením „AI-generated content“ (panel More); null = zapnuté a stránka je späť. */
+    private fun tiktokAiLabel(): String? {
+        fun moreRow(nodes: List<AccessibilityNodeInfo>) = nodes.firstOrNull { n ->
+            n.isVisibleToUser && cls(n) == CLS_BUTTON && Nodes.ownDesc(n) == "More" &&
+                Nodes.collect(listOf(n)).any { Nodes.ownText(it) == "More" }
+        }
+        fun aiRow(nodes: List<AccessibilityNodeInfo>) = nodes.firstOrNull { n ->
+            n.isVisibleToUser && n.isCheckable && n.isClickable &&
+                Nodes.ownDesc(n)?.startsWith("AI-generated content", ignoreCase = true) == true
+        }
+        fun aiOn(nodes: List<AccessibilityNodeInfo>) = aiRow(nodes)?.takeIf { it.refresh() && it.isChecked }
+
+        var on = false
+        for (attempt in 1..2) {
+            if (stopped) return "zastavené"
+            var row = pollNode(1_500L) { aiRow(it) }
+            if (row == null) {
+                click(pollNode(TARGET_WAIT_MS) { moreRow(it) } ?: return "riadok More sa nenašiel")
+                row = pollNode(TARGET_WAIT_MS) { aiRow(it) } ?: return "riadok AI-generated content sa nenašiel"
+            }
+            if (row.refresh() && row.isChecked) {
+                on = true
+                break
+            }
+            // Ťuk na malý vypínač v riadku: stred riadku je text s odkazom „Learn more“.
+            val inner = Nodes.collect(listOf(row)).drop(1).firstOrNull { it.isCheckable }
+            click(inner ?: row)
+            // Prvýkrát sa TikTok pýta v okne „Labelling AI-generated content“.
+            pollNode(3_000L) { Nodes.findByLabels(it, listOf("Turn on")) }?.let { click(it) }
+            if (pollNode(TARGET_WAIT_MS) { aiOn(it) } != null) {
+                on = true
+                break
+            }
+        }
+        if (!on) return "vypínač ostal vypnutý"
+        for (i in 1..2) {
+            if (pollNode(1_000L) { aiRow(it) } != null) back(1_500)
+        }
+        val page = pollNode(TARGET_WAIT_MS) { nodes ->
+            if (aiRow(nodes) == null && descriptionField(nodes) != null) postButton(nodes) else null
+        }
+        return if (page != null) null else "po zavretí panela sa stránka s popisom nevrátila"
     }
 
     /** „Next“ v editore: presný text; stránka s popisom (editovateľné pole) sa neráta. */
@@ -2287,11 +2338,12 @@ class Replayer(
      */
     fun uploadTest(
         platform: String, set: String, dry: Boolean, url: String? = null, title: String? = null, caption: String? = null, blind: Int = 0,
+        ai: Boolean = false,
     ): Boolean = startThread {
         simulated = blind != 0
         Nodes.fakeBlind = blind
         val ch = channels.firstOrNull { it.dropKey == set }
-        val ep = try {
+        val found = try {
             if (ch != null && !url.isNullOrBlank()) {
                 // Skúška bez dielu vo feede: video zo zadanej adresy.
                 val file = Uri.parse(url).lastPathSegment ?: "test.mp4"
@@ -2303,6 +2355,7 @@ class Replayer(
         } catch (e: Exception) {
             null
         }
+        val ep = if (ai) found?.copy(ai = true) else found
         val uri = ep?.let { galleryUriByName(it.fileName) ?: phoneVideoUri(it) }
         phoneClicked = false
         if (platform == PhonePosts.TIKTOK) {
@@ -2377,6 +2430,16 @@ class Replayer(
         val sc = appNodes(pkg).firstOrNull { it.isScrollable && onScreen(it) } ?: return
         try {
             sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        } catch (e: Exception) {
+        }
+        sleepStoppable(800)
+    }
+
+    /** Opak [scrollForward]: o stranu späť. */
+    private fun scrollBack(pkg: String) {
+        val sc = appNodes(pkg).firstOrNull { it.isScrollable && onScreen(it) } ?: return
+        try {
+            sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
         } catch (e: Exception) {
         }
         sleepStoppable(800)
@@ -2524,6 +2587,55 @@ class Replayer(
     private fun isUploadButton(n: AccessibilityNodeInfo): Boolean =
         onScreen(n) && (n.viewIdResourceName?.endsWith("upload_bottom_button") == true ||
             (cls(n) == CLS_BUTTON && labels(n).any { it.trim().equals("Upload", ignoreCase = true) }))
+
+    /** Zvolí „AI use: Yes“ a vráti sa na Add details (aj pri neúspechu, inak by koncept nešiel zahodiť); null = zvolené. */
+    private fun ytAiLabel(dry: Boolean): String? {
+        val err = ytAiYes(dry)
+        for (i in 1..3) {
+            if (pollApp(YT, 2_500L) { has(it, "Add details") } != null) break
+            val nodes = appNodes(YT)
+            val upNode = exact(nodes, "Back") ?: exact(nodes, "Navigate up")
+            if (upNode != null) tap(upNode) else back()
+        }
+        if (pollApp(YT, 8_000L) { has(it, "Add details") } == null) return err ?: "Add details sa nevrátil"
+        for (i in 1..3) scrollBack(YT)
+        return err
+    }
+
+    /** Add details → Attributes → AI use → Yes; null = „Yes“ je overene zvolené. */
+    private fun ytAiYes(dry: Boolean): String? {
+        fun attributes(nodes: List<AccessibilityNodeInfo>) = exact(nodes, "Attributes") ?: has(nodes, "AI use, Tags")
+        var row = pollScrolling(YT) { attributes(it) }
+        if (row == null) {
+            pollScrolling(YT) { exact(it, "Show more") }?.let {
+                tap(it)
+                sleepStoppable(1_200)
+                row = pollScrolling(YT) { nodes -> attributes(nodes) }
+            }
+        }
+        tap(row ?: return "riadok Attributes sa nenašiel")
+        val use = pollApp(YT, 10_000L) { nodes -> if (has(nodes, "Add details") == null) exact(nodes, "AI use") else null }
+        if (use == null) {
+            logScreen("yt Attributes", YT)
+            return "riadok AI use sa nenašiel"
+        }
+        click(use)
+        val yes = pollApp(YT, 10_000L) { nodes -> if (exact(nodes, "No") != null) exact(nodes, "Yes") else null }
+        logScreen("yt AI use", YT)
+        if (dry) logTreeNow(YT)
+        if (yes == null) return "voľba Yes sa nenašla"
+
+        // Zvolené rádio = označený prvok vo výške textu „Yes“.
+        fun yesOn(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+            val label = exact(nodes, "Yes") ?: return null
+            val y = Nodes.bounds(label).centerY()
+            return nodes.firstOrNull { n -> n.isChecked && onScreen(n) && Nodes.bounds(n).let { y >= it.top && y < it.bottom } }
+        }
+        click(yes)
+        if (pollApp(YT, 4_000L) { yesOn(it) } != null) return null
+        exact(appNodes(YT), "Yes")?.let { tap(it) }
+        return if (pollApp(YT, 4_000L) { yesOn(it) } != null) null else "voľba Yes sa nedá overiť ako zvolená"
+    }
 
     private fun postYoutube(ep: Episode, uri: Uri, dry: Boolean): SubmitResult {
         val t = PhonePosts.target(ep) ?: return pfail("sada nemá cieľ")
@@ -2674,6 +2786,13 @@ class Replayer(
                 if (upNode != null) tap(upNode) else back()
             }
             if (pollApp(YT, 8_000L) { has(it, "Add details") } == null) return bail("po Visibility sa Add details nevrátil")
+        }
+
+        // Až po Visibility: riadok Attributes je dole a obrazovka sa potom vracia navrch pre kontrolu.
+        if (ep.ai) {
+            overlay.show("YouTube: ${ep.channel.name} – označenie AI…", stopButton())
+            ytAiLabel(dry)?.let { return bail("označenie AI sa nepodarilo zapnúť: $it") }
+            plog("yt: označenie AI zapnuté")
         }
 
         // Tvrdá kontrola pred odoslaním
@@ -2905,6 +3024,47 @@ class Replayer(
         return null
     }
 
+    /** Zapne na „New reel“ vypínač „Add AI label“; [barTop] = horný okraj lišty so Share/Next. null = zapnuté. */
+    private fun igAiLabel(barTop: Int): String? {
+        fun text(nodes: List<AccessibilityNodeInfo>) =
+            nodes.firstOrNull { onScreen(it) && Nodes.ownText(it).equals("Add AI label", ignoreCase = true) }
+        // Len vypínač vo výške textu „Add AI label“: pod ním sú rovnaké pre Facebook a Your story.
+        fun toggle(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+            val y = Nodes.bounds(text(nodes) ?: return null).centerY()
+            return nodes.firstOrNull { n -> n.isCheckable && onScreen(n) && Nodes.bounds(n).let { y >= it.top && y < it.bottom } }
+        }
+        val sw = pollScrolling(IG) { toggle(it) } ?: return "riadok Add AI label sa nenašiel"
+        if (!sw.isChecked) {
+            tap(sw)
+            fun confirm(): Boolean {
+                val nodes = appNodes(IG)
+                if (exact(nodes, "Cancel") != null || exact(nodes, "Not now") != null) return false
+                val ok = listOf("OK", "Got it", "Turn on", "Continue").firstNotNullOfOrNull { exact(nodes, it) } ?: return false
+                plog("ig: potvrdzujem okno k označeniu AI (${labels(ok).firstOrNull()})")
+                tap(ok)
+                sleepStoppable(1_000)
+                return true
+            }
+            sleepStoppable(1_500)
+            val confirmed = confirm()
+            // ACTION_CLICK nemusel zabrať: gesto, len ak vypínač neprekrýva lišta so Share.
+            if (!confirmed && pollApp(IG, 2_000L) { nodes -> toggle(nodes)?.takeIf { it.isChecked } } == null) {
+                val again = toggle(appNodes(IG))
+                if (again != null && !again.isChecked && Nodes.bounds(again).bottom <= barTop) {
+                    click(again)
+                    sleepStoppable(1_500)
+                    confirm()
+                }
+            }
+        }
+        if (pollApp(IG, 5_000L) { nodes -> toggle(nodes)?.takeIf { it.isChecked } } == null) {
+            logTreeNow(IG)
+            return "vypínač ostal vypnutý alebo sa objavilo neznáme okno"
+        }
+        for (i in 1..3) scrollBack(IG)
+        return null
+    }
+
     /** Instagram: odkaz na reel sa skopíruje v appke a vloží do poľa kampane (Content Rewards reely v dialógu neukazuje). */
     private fun submitInstagram(s: Submit, dry: Boolean = false): SubmitResult {
         val user = s.account.removePrefix("@")
@@ -3018,6 +3178,14 @@ class Replayer(
         if (share == null) return bail("kontrola: tlačidlo Share/Next sa nenašlo")
         if (!capOk(appNodes(IG))) return bail("kontrola: popis nesedí")
         if (!share.isEnabled) return bail("kontrola: tlačidlo Share/Next je neaktívne")
+
+        if (ep.ai) {
+            overlay.show("Instagram: ${ep.channel.name} – označenie AI…", stopButton())
+            igAiLabel(Nodes.bounds(share).top)?.let { return bail("označenie AI sa nepodarilo zapnúť: $it") }
+            plog("ig: označenie AI zapnuté")
+            share = pollApp(IG, 4_000L) { byId(it, "/share_button") } ?: return bail("kontrola: po označení AI chýba tlačidlo Share/Next")
+            if (!capOk(appNodes(IG))) return bail("kontrola: po označení AI popis nesedí")
+        }
 
         if (isLbl(share, "Next")) {
             // Na „New reel“ je len Next: skutočné Share je až na ďalšej obrazovke (popis je už overený).

@@ -74,7 +74,7 @@ class RunAllShellReceiver : RunAllReceiver() {
         const val ACTION_SUBMIT_TEST = "sk.brock.nahravac.SUBMIT_TEST"
         /** Okamžitá kontrola príspevkov na odoslanie do kampane (Instagram/YouTube). */
         const val ACTION_SUBMITS_CHECK = "sk.brock.nahravac.SUBMITS_CHECK"
-        /** Skúška nahratia z mobilu: extras platform (youtube|instagram|tiktok; tiktok vždy len nanečisto), set (chatdiff|clutchdiff), dry (default true); voliteľne url/title/caption, keď feed nemá diel; blind (1|2) = napodobní starý zoznam okien po prebudení obrazovky. */
+        /** Skúška nahratia z mobilu: extras platform (youtube|instagram|tiktok; tiktok vždy len nanečisto), set (chatdiff|clutchdiff), dry (default true); voliteľne url/title/caption, keď feed nemá diel; ai (boolean) = vynúti označenie AI aj pre diel bez neho; blind (1|2) = napodobní starý zoznam okien po prebudení obrazovky. */
         const val ACTION_UPLOAD_TEST = "sk.brock.nahravac.UPLOAD_TEST"
         /** Výpis do logu, čo a v akom poradí by išlo teraz (odkazy, diely, dôvody); nič nenahráva ani neodosiela. */
         const val ACTION_PLAN = "sk.brock.nahravac.PLAN"
@@ -141,7 +141,7 @@ class RunAllShellReceiver : RunAllReceiver() {
                     Log.w(TAG, "UPLOAD_TEST ignorovane: sluzba dostupnosti nie je zapnuta")
                 } else if ((platform !in PhonePosts.PLATFORMS && platform != PhonePosts.TIKTOK) || PhonePosts.target(set) == null) {
                     Log.w(TAG, "UPLOAD_TEST ignorovane: platform (youtube|instagram|tiktok) alebo set (chatdiff|clutchdiff) nesedi")
-                } else if (svc0.uploadTest(platform, set, dry, intent?.getStringExtra("url"), intent?.getStringExtra("title"), intent?.getStringExtra("caption"), intent?.getIntExtra("blind", 0) ?: 0)) {
+                } else if (svc0.uploadTest(platform, set, dry, intent?.getStringExtra("url"), intent?.getStringExtra("title"), intent?.getStringExtra("caption"), intent?.getIntExtra("blind", 0) ?: 0, intent?.getBooleanExtra("ai", false) == true)) {
                     Log.i(TAG, "UPLOAD_TEST: spustene ($platform $set dry=$dry)")
                 } else {
                     Log.w(TAG, "UPLOAD_TEST: sluzba je zaneprazdnena")
