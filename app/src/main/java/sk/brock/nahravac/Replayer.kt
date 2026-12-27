@@ -2764,21 +2764,11 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
             if (setNodeText(ed, caption.substring(0, m.range.first))) {
                 sleepStoppable(700)
                 val typed = Nodes.typeText(service, m.value)
-                sleepStoppable(500)
-                plog("yt: písanie $typed, v poli „${inField().takeLast(14)}“")
-                if (!inField().endsWith(m.value)) {
-                    for (c in m.value) {
-                        Nodes.copyToClipboard(service, c.toString())
-                        ed.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                        sleepStoppable(300)
-                    }
-                    plog("yt: vkladanie po písmenách, v poli „${inField().takeLast(14)}“")
-                }
-                val row = pollApp(YT, 8_000L) { nodes ->
+                val row = if (!typed) null else pollApp(YT, 8_000L) { nodes ->
                     nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> plain(l).split(WHITESPACE).any { it.equals(m.value, ignoreCase = true) } } }
                 }
                 if (dry) logTreeNow(YT)
-                plog("yt: ponuka pre ${m.value}: ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
+                plog("yt: ponuka pre ${m.value} (v poli „${inField().takeLast(14)}“): ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
                 if (row != null) {
                     click(row)
                     sleepStoppable(1_200)
