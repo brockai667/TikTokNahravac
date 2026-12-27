@@ -2760,7 +2760,8 @@ private val MENTION = Regex("(?<![A-Za-z0-9._@/])@[A-Za-z0-9._]*[A-Za-z0-9_]")
                 nodes.firstOrNull { n -> !n.isEditable && onScreen(n) && labels(n).any { l -> plain(l).split(WHITESPACE).any { it.equals(m.value, ignoreCase = true) } } }
             }
             if (dry) logTreeNow(YT)
-            plog("yt: ponuka pre ${m.value} (písanie ${if (typed) "ide" else "nejde"}): ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
+            ed.refresh()
+            plog("yt: ponuka pre ${m.value} (písanie $typed, v poli „${plain(ed.text).takeLast(12)}“): ${row?.let { labels(it).firstOrNull() } ?: "nič"}")
             if (row != null) {
                 click(row)
                 sleepStoppable(1_200)

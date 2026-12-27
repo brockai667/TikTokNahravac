@@ -553,17 +553,13 @@ object Nodes {
         }
         return try {
             allow(true)
-            var field = service.inputMethod?.currentInputConnection
-            val end = SystemClock.uptimeMillis() + 4_000L
-            while (field == null && SystemClock.uptimeMillis() < end) {
-                SystemClock.sleep(200)
-                field = service.inputMethod?.currentInputConnection
-            }
+            SystemClock.sleep(1_500)                                 // systém pole po zapnutí pripojí nanovo, prvé spojenie hneď prestane platiť
             for (c in text) {
-                field?.commitText(c.toString(), 1, null)
-                SystemClock.sleep(150)
+                val field = service.inputMethod?.currentInputConnection ?: return false
+                field.commitText(c.toString(), 1, null)
+                SystemClock.sleep(200)
             }
-            field != null
+            true
         } catch (e: Exception) {
             false
         } finally {
