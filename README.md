@@ -2,12 +2,12 @@
 
 Malá Android appka (Kotlin, obyčajné Views), ktorá nahráva videá z faceless fabrík na TikTok priamo z telefónu (natívny upload) namiesto Buffera. Appka sa **raz naučí postup nahrávania** (ty ho raz urobíš rukou) a potom ho za teba zopakuje pre každý kanál. Účet kanála v TikToku prepína sama.
 
-## Čo robí (0.6.3)
+## Čo robí (0.6.4)
 
-- Pre každý kanál z `app/src/main/assets/channels.json` (Plain Sight, Suddenly Rich, ColdCaseDaily, MindBlownDaily, BrainHeist – všetky účty sú prihlásené v jednom TikToku) načíta najnovšie diely z fabriky.
+- Pre každý kanál z `app/src/main/assets/channels.json` (Plain Sight, Suddenly Rich, ColdCaseDaily, MindBlownDaily, BrainHeist, Curio ORBIT, od 0.6.4 aj Quick Question = chat reely na účte @unexplained_daily – všetky účty sú prihlásené v jednom TikToku) načíta najnovšie diely z fabriky.
 - Jedno veľké tlačidlo **▶ Nahrať N videí na TikTok**: pre každý kanál stiahne najnovší diel (obal + video) do galérie (`DCIM/TikTokNahravac`, video je najnovšie), v TikToku prepne na správny účet a prehrá naučený postup: + → Upload → prvé video → Next → (obal) → popis → Post.
 - Hlavička ukazuje nájdený balík TikToku a stav služby dostupnosti.
-- **Obal:** spolu s videom appka do galérie uloží aj obal epizódy (`<názov>-cover.jpg`, obrázok z fabriky; BrainHeist ho nemá, preto snímka z videa v čase 1 s). Obal sa ukladá vždy **pred** videom, takže najnovší obrázok je obal a najnovšia vec celkovo je **video**.
+- **Obal:** spolu s videom appka do galérie uloží aj obal epizódy (`<názov>-cover.jpg`, obrázok z fabriky; keď chýba, snímka z videa v čase 1 s). Obal sa ukladá vždy **pred** videom, takže najnovší obrázok je obal a najnovšia vec celkovo je **video**.
 - **Nočné nahrávanie (od 0.6.0):** ak ho zapneš, telefón sa v nastavený čas (predvolene 4:00) sám rozsvieti, odomkne tvojím PINom, nahrá nové diely a zase sa zamkne. Pozri nižšie.
 - **Po nahrávaní (od 0.6.2)** appka TikTok zavrie: počká, kým TikTok video odošle (priebeh „45 %“ zmizne, najviac 3 min ručne / 1 min v noci – ak stále odosiela, nechá ho bežať a len prejde na plochu), potom plocha → posledné aplikácie → **Zavrieť všetko** (zavrie aj ostatné appky v zozname; keď sa tlačidlo nenájde, len plocha) → ukončenie TikToku na pozadí. Nočný beh to robí pred zamknutím a výsledok noci má riadok „Zavretie TikToku: …“.
 - **Okná „Allow / Don't allow“ (od 0.6.2):** počas nahrávania appka každé okno povolení (TikTok aj systémové) zamietne – ťukne na Don't allow / Deny / Nepovoliť (inak Not now), ale len keď je v tom istom okne aj tlačidlo Allow/Povoliť, a nikdy na zamknutej obrazovke. Každé nové okno zapíše do diagnostiky („Zamietnuté okno povolení: nadpis“).

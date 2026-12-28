@@ -38,6 +38,7 @@
     "format": "drop",
     "dropKey": "MotivationFactory",
     "stateUrl": "https://raw.githubusercontent.com/brockai667/tiktok-drop/main/tiktok_drop.json",
+    "cover": "https://github.com/brockai667/MotivationFactory/releases/download/thumbs/{slug}.jpg",
     "suffix": "Music: Kevin MacLeod (incompetech.com) · Licensed under CC BY 4.0"
   },
   {
@@ -47,5 +48,15 @@
     "cover": "{video_base}-cover.jpg",
     "since": "2026-11-01T00:00:00Z",
     "dueGate": true
+  },
+  {
+    "name": "Quick Question",
+    "tiktok": "@unexplained_daily",
+    "account": "unexplained",
+    "format": "drop",
+    "dropKey": "UnexplainedDaily",
+    "stateUrl": "https://raw.githubusercontent.com/brockai667/tiktok-drop/main/tiktok_drop.json",
+    "cover": "https://github.com/brockai667/UnexplainedDaily/releases/download/thumbs/{slug}.jpg",
+    "since": "2026-12-28T12:00:00Z"
   }
 ]
