@@ -62,6 +62,9 @@ class Overlay(private val service: AccessibilityService) {
 
         /** Ozvenu jedného gesta pošleme znova najviac toľkokrát (žiadna slučka). */
         private const val ECHO_MAX = 2
+
+        /** MotionEvent.FLAG_IS_ACCESSIBILITY_EVENT (skrytá konštanta): dotyk urobila služba dostupnosti, nie prst. */
+        private const val FLAG_FROM_SERVICE = 0x800
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -216,7 +219,8 @@ class Overlay(private val service: AccessibilityService) {
         status.setOnTouchListener(View.OnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    touchedAt = SystemClock.uptimeMillis()
+                    // Číslo zariadenia 0 a menej majú len dotyky poslané programom, prst na displeji nikdy.
+                    if (!isOwnGesture(e) && e.deviceId > 0) touchedAt = SystemClock.uptimeMillis()
                     startX = lp.x
                     startY = lp.y
                     touchX = e.rawX
@@ -253,6 +257,12 @@ class Overlay(private val service: AccessibilityService) {
         }
     }
 
+    /**
+     * Dotyk karty neurobil prst, ale vlastné gesto appky (prehrávanie sa trafilo do karty). Bez tohto by si nočný beh
+     * myslel, že je pri telefóne majiteľ, a na konci by nezavrel TikTok ani nezhasol.
+     */
+    private fun isOwnGesture(e: MotionEvent): Boolean = replayPass || (e.flags and FLAG_FROM_SERVICE) != 0
+
     private fun makeButton(b: OverlayButton): Button {
         val ctx: Context = buttonRow?.context ?: service
         return Button(ctx).apply {
@@ -275,6 +285,8 @@ class Overlay(private val service: AccessibilityService) {
             )
             lp.rightMargin = dp(6)
             layoutParams = lp
+            // Vlastné gesto appky nesmie stlačiť tlačidlo karty (napr. Stop).
+            setOnTouchListener { _, e -> isOwnGesture(e) }
             setOnClickListener {
                 touchedAt = SystemClock.uptimeMillis()
                 try {

@@ -25,8 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Nočné nahrávanie bez obsluhy: v nastavený čas (predvolene 4:00) rozsvieti a odomkne telefón ([Unlock]), obnoví feedy,
- * nahrá najnovší nový diel každého kanála (rovnaký výber ako veľké tlačidlo, [Feeds]) a potom telefón vráti na plochu
- * a zamkne. Zapína ho majiteľ v appke; bez toho nič nerobí. Vždy beží najviac jeden beh (aj skúška odomknutia).
+ * nahrá najnovší nový diel každého kanála (rovnaký výber ako veľké tlačidlo, [Feeds]) a potom telefón vráti na plochu,
+ * zhasne a zamkne. Od začiatku až po zhasnutie je telefón ticho ([Silence]). Zapína ho majiteľ v appke; bez toho nič
+ * nerobí. Vždy beží najviac jeden beh (aj skúška odomknutia).
  */
 object NightRun {
     const val ACTION_RUN = "sk.brock.nahravac.NIGHT_RUN"
@@ -53,7 +54,22 @@ object NightRun {
     /** Skúška odomknutia: čas na zamknutie a položenie telefónu tak, ako leží v noci. */
     private const val TEST_DELAY_MS = 60_000L
 
-    private const val NOTIF_CHANNEL = "nocne"
+    /** Po zhasnutí sa ešte raz overí, či telefón niečo hneď znova nerozsvietilo. */
+    private const val OFF_RECHECK_MS = 4_000L
+
+    /** Doznenie: po zhasnutí ostane telefón ešte takto dlho ticho (TikTok po uverejnení posiela notifikácie). */
+    private const val QUIET_TAIL_MS = 3 * 60_000L
+
+    /** Doznenie sa skončí skôr, keď obrazovka svieti dlhšie než toto (niekto telefón zobral). */
+    private const val TAIL_LIT_MS = 15_000L
+
+    /**
+     * Výsledok noci chodí potichu (IMPORTANCE_LOW: bez zvuku, vibrovania a rozsvietenia). Dôležitosť existujúceho
+     * kanála appka meniť nesmie, preto nový kanál a starý hlasný [OLD_CHANNEL] sa zmaže.
+     */
+    private const val NOTIF_CHANNEL = "nocne-ticho"
+    private const val NOTIF_TEST_CHANNEL = "skuska"
+    private const val OLD_CHANNEL = "nocne"
     private const val NOTIF_ID = 2001
     private const val NOTIF_TEST_ID = 2002
 
@@ -171,7 +187,8 @@ object NightRun {
         var weWoke = false
         var weUnlocked = false
         var userPresent = false
-        var muted = false
+        /** Telefón je stíšený ([Silence]) - hlasitosť sa vráti až po zhasnutí. */
+        var silenced = false
         /** Beh sa len odložil o 10 min (bez notifikácie). */
         var postponed = false
         /** Diagnostika zámku pri NO_KEYPAD (len identifikátory a počty, nikdy PIN ani texty). */
@@ -180,6 +197,8 @@ object NightRun {
         var ranUpload = false
         /** Čo sa urobilo pri zavretí TikToku (do výsledku noci). */
         var closeNote: String? = null
+        /** Či telefón na konci naozaj zhasol (do výsledku noci). */
+        var offNote: String? = null
     }
 
     private fun runNight(app: Context) {
@@ -188,27 +207,65 @@ object NightRun {
         val pm = app.getSystemService(PowerManager::class.java)
         val cpu = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nahravac:noc-cpu")
         cpu.setReferenceCounted(false)
-        cpu.acquire(WATCHDOG_MS + 10 * 60_000L)
+        cpu.acquire(WATCHDOG_MS + 15 * 60_000L)
         val s = Session()
         var text: String? = null
         try {
-            restoreVolume(app) // zvyšok po spadnutom behu
+            Silence.restoreIfPending(app) // zvyšok po spadnutom behu
             text = guards(app, s)
-            if (text == null && !s.postponed) text = execute(app, s, deadline)
+            if (text == null && !s.postponed) {
+                // Ticho ešte pred rozsvietením obrazovky.
+                Silence.start(app)
+                s.silenced = true
+                text = execute(app, s, deadline)
+            }
         } catch (e: Exception) {
             text = "Nočné nahrávanie: chyba ${e.javaClass.simpleName}"
         } finally {
             if (s.svc != null && s.svc!!.overlayTouchedAt() > startedAt) s.userPresent = true
-            if (s.muted) restoreVolume(app)
-            finish(app, s)
-            Unlock.release(cpu)
+            val message = text
+            try {
+                // Notifikácia ešte pred zhasnutím (a bez zvuku), aby telefón potom už nič nerozsvietilo.
+                finish(app, s) {
+                    if (message != null && !s.postponed) notify(app, NOTIF_ID, NOTIF_CHANNEL, withClose(message, s))
+                }
+                if (message != null && !s.postponed) saveResult(app, message, s)
+                if (s.silenced && !s.userPresent) quietTail(app, pm)
+            } catch (e: InterruptedException) {
+                // koniec doznenia
+            } finally {
+                // Až teraz, keď je TikTok zavretý a telefón zhasnutý, sa vráti hlasitosť.
+                if (s.silenced) Silence.stop(app, pauseFirst = true)
+                Unlock.release(cpu)
+            }
         }
-        if (text != null && s.closeNote != null) text += "\nZavretie TikToku: ${s.closeNote}"
-        if (text != null && !s.postponed) {
-            Store.setNightResult(app, text)
-            notify(app, NOTIF_ID, text)
+        if (text != null && !s.postponed) saveResult(app, text, s) // ešte raz, už aj s tým, ako dopadol zvuk na konci
+    }
+
+    /** Výsledok noci do appky; riadok „Koniec“ hovorí, či bol zvuk vypnutý a či telefón zhasol. */
+    private fun saveResult(app: Context, text: String, s: Session) {
+        val end = listOfNotNull(if (s.silenced) Silence.note() else null, s.offNote).joinToString(" · ")
+        Store.setNightResult(app, withClose(text, s) + (if (end.isEmpty()) "" else "\nKoniec: $end"))
+    }
+
+    /** Telefón je zhasnutý, ale ešte chvíľu ostane ticho. Skončí hneď, ako ho niekto odomkne alebo dlhšie svieti. */
+    private fun quietTail(app: Context, pm: PowerManager) {
+        val end = SystemClock.uptimeMillis() + QUIET_TAIL_MS
+        var litSince = 0L
+        while (SystemClock.uptimeMillis() < end) {
+            Thread.sleep(1_000)
+            if (!pm.isInteractive) {
+                litSince = 0L
+                continue
+            }
+            val now = SystemClock.uptimeMillis()
+            if (litSince == 0L) litSince = now
+            if (!Unlock.isLocked(app) || now - litSince >= TAIL_LIT_MS) return
         }
     }
+
+    private fun withClose(text: String, s: Session): String =
+        text + (s.closeNote?.let { "\nZavretie TikToku: $it" } ?: "")
 
     /** Podmienky pred rozsvietením; vráti text neúspechu, null = pokračovať (alebo odložené: [Session.postponed]). */
     private fun guards(app: Context, s: Session): String? {
@@ -272,7 +329,6 @@ object NightRun {
         if (!pm.isInteractive) return fail("obrazovka zhasla (niekto stlačil bočné tlačidlo?)")
 
         waitNetwork(app)
-        mute(app, s)
 
         // Rovnaký výber ako veľké tlačidlo; každý kanál zvlášť, zlyhaný feed ešte 2×.
         val all: List<Channel> = try {
@@ -415,50 +471,30 @@ object NightRun {
     }
 
     // ------------------------------------------------------------------
-    // Hlasitosť
-    // ------------------------------------------------------------------
-
-    /** Stíši médiá (TikTok by o 4:00 hral nahlas); pôvodná hlasitosť sa uloží aj na disk (pád procesu). */
-    private fun mute(app: Context, s: Session) {
-        try {
-            val am = app.getSystemService(AudioManager::class.java)
-            if (Store.nightSavedVolume(app) < 0) Store.setNightSavedVolume(app, am.getStreamVolume(AudioManager.STREAM_MUSIC))
-            s.muted = true
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
-        } catch (e: Exception) {
-            // napr. režim Nerušiť nedovolí zmenu
-        }
-    }
-
-    private fun restoreVolume(app: Context) {
-        val v = Store.nightSavedVolume(app)
-        if (v < 0) return
-        try {
-            app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
-        } catch (e: Exception) {
-        }
-        Store.setNightSavedVolume(app, -1)
-    }
-
-    /** Po páde procesu počas behu (appka, štart telefónu): vráti hlasitosť, ak práve nebeží nočný beh. */
-    fun restoreVolumeIfPending(ctx: Context) {
-        if (!active.get()) restoreVolume(ctx.applicationContext)
-    }
-
-    // ------------------------------------------------------------------
     // Záver
     // ------------------------------------------------------------------
 
     /**
      * Vždy na konci: ak sme telefón rozsvietili / odomkli MY a používateľ nezasiahol (Stop, dotyk karty), plocha
-     * (po nahrávaní aj zavretie TikToku, ak už nič neodosiela), skrytie karty (príznak „obrazovka nezhasne“),
-     * uvoľnenie wake locku a zamknutie (Android 9+). Zavretie TikToku zamknutiu nikdy nezabráni.
+     * (po nahrávaní aj zavretie TikToku, ak už nič neodosiela), [beforeOff] (notifikácia), skrytie karty (príznak
+     * „obrazovka nezhasne“), uvoľnenie wake locku a zhasnutie so zamknutím (Android 9+), ktoré sa overí a prípadne
+     * zopakuje. Zavretie TikToku zhasnutiu nikdy nezabráni.
      */
-    private fun finish(app: Context, s: Session) {
+    private fun finish(app: Context, s: Session, beforeOff: () -> Unit = {}) {
         val svc = s.svc
         val ours = s.weWoke || s.weUnlocked
         val pm = app.getSystemService(PowerManager::class.java)
         val lockIt = ours && !s.userPresent && svc != null && pm.isInteractive
+        if (svc != null && s.userPresent && s.ranUpload) {
+            // Majiteľ stlačil Stop: telefón mu nezamkneme, ale otvorený TikTok nesmie začať hrať, keď sa vráti hlasitosť.
+            try {
+                if (Nodes.tiktokRoots(svc).isNotEmpty()) {
+                    svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                    Thread.sleep(800)
+                }
+            } catch (e: Exception) {
+            }
+        }
         if (lockIt && svc != null) {
             try {
                 if (s.ranUpload) {
@@ -470,6 +506,10 @@ object NightRun {
             } catch (e: Exception) {
             }
         }
+        try {
+            beforeOff()
+        } catch (e: Exception) {
+        }
         // Karta drží obrazovku zapnutú: bez používateľa preč (aj keď obrazovka medzitým zhasla).
         if (svc != null && ours && !s.userPresent) {
             svc.hideOverlay()
@@ -480,12 +520,20 @@ object NightRun {
         }
         Unlock.release(s.wake)
         s.wake = null
-        if (lockIt && svc != null && Build.VERSION.SDK_INT >= 28) {
-            try {
-                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
-            } catch (e: Exception) {
-            }
+        if (svc == null || !ours) return
+        s.offNote = when {
+            s.userPresent -> "telefón ostal zapnutý (niekto ťukol na kartu)"
+            !turnOff(svc, pm) -> "⚠ telefón sa nepodarilo zhasnúť"
+            else -> "telefón zhasol"
         }
+    }
+
+    /** Zhasne telefón a o chvíľu overí, že ostal zhasnutý (inak ešte raz). */
+    private fun turnOff(svc: TikTokAccessibilityService, pm: PowerManager): Boolean = try {
+        if (svc.screenOff()) Thread.sleep(OFF_RECHECK_MS)
+        !pm.isInteractive || svc.screenOff()
+    } catch (e: Exception) {
+        !pm.isInteractive
     }
 
     // ------------------------------------------------------------------
@@ -515,6 +563,8 @@ object NightRun {
                     pm.isInteractive && !Unlock.isLocked(app) -> "telefón nebol zamknutý – zamkni ho bočným tlačidlom a skús znova"
                     else -> {
                         s.svc = svc
+                        Silence.start(app)
+                        s.silenced = true
                         val wasInteractive = pm.isInteractive
                         s.wake = Unlock.wake(app, 2 * 60_000L)
                         s.weWoke = !wasInteractive
@@ -539,11 +589,17 @@ object NightRun {
             } catch (e: Exception) {
                 text = "chyba ${e.javaClass.simpleName}"
             } finally {
-                finish(app, s)
-                Unlock.release(cpu)
-                active.set(false)
+                try {
+                    finish(app, s)
+                } finally {
+                    if (s.silenced) Silence.stop(app, pauseFirst = true)
+                    Unlock.release(cpu)
+                    active.set(false)
+                }
             }
-            notify(app, NOTIF_TEST_ID, "Skúška odomknutia: $text")
+            val end = listOfNotNull(if (s.silenced) Silence.note() else null, s.offNote).joinToString(" · ")
+            // Skúška je cez deň a majiteľ na ňu čaká - táto notifikácia zvuk mať smie.
+            notify(app, NOTIF_TEST_ID, NOTIF_TEST_CHANNEL, "Skúška odomknutia: $text" + (if (end.isEmpty()) "" else "\n$end"))
         }.start()
         return true
     }
@@ -552,15 +608,20 @@ object NightRun {
     // Notifikácia
     // ------------------------------------------------------------------
 
-    private fun notify(app: Context, id: Int, text: String) {
+    private fun notify(app: Context, id: Int, channel: String, text: String) {
         try {
             val nm = app.getSystemService(NotificationManager::class.java)
+            nm.deleteNotificationChannel(OLD_CHANNEL)
             nm.createNotificationChannel(
-                NotificationChannel(NOTIF_CHANNEL, app.getString(R.string.notif_night_channel), NotificationManager.IMPORTANCE_DEFAULT)
+                if (channel == NOTIF_TEST_CHANNEL) {
+                    NotificationChannel(channel, app.getString(R.string.notif_test_channel), NotificationManager.IMPORTANCE_DEFAULT)
+                } else {
+                    NotificationChannel(channel, app.getString(R.string.notif_night_channel), NotificationManager.IMPORTANCE_LOW)
+                }
             )
             val open = PendingIntent.getActivity(app, id, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             val title = text.lineSequence().first()
-            val n = Notification.Builder(app, NOTIF_CHANNEL)
+            val n = Notification.Builder(app, channel)
                 .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                 .setContentTitle(title)
                 .setContentText(text.lineSequence().drop(1).joinToString(" · ").ifEmpty { title })
@@ -599,7 +660,7 @@ class NightBootReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED -> {
-                NightRun.restoreVolumeIfPending(context)
+                Silence.restoreIfPending(context)
                 NightRun.schedule(context)
             }
         }

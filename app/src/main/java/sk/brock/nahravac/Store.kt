@@ -2,6 +2,7 @@ package sk.brock.nahravac
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.media.AudioManager
 import java.io.File
 
 /** Malé úložisko v SharedPreferences: hotovo, Uri stiahnutého videa, požiadavka na výpis stromu, nastavenia nočného behu. */
@@ -105,12 +106,25 @@ object Store {
         prefs(ctx).edit().putString("night_result", text).putLong("night_result_at", System.currentTimeMillis()).apply()
     }
 
-    /** Hlasitosť médií pred nočným behom (-1 = nič na obnovenie); obnoví sa aj po páde procesu. */
-    fun nightSavedVolume(ctx: Context): Int = prefs(ctx).getInt("night_saved_volume", -1)
+    // --- ticho počas nahrávania ([Silence]) ---
 
-    fun setNightSavedVolume(ctx: Context, volume: Int) {
+    /** Hlasitosť [stream] (AudioManager.STREAM_*) pred stíšením; -1 = nič na obnovenie. Obnoví sa aj po páde procesu. */
+    fun savedVolume(ctx: Context, stream: Int): Int = prefs(ctx).getInt(volumeKey(stream), -1)
+
+    fun setSavedVolume(ctx: Context, stream: Int, volume: Int) {
         // commit: hodnota musí byť na disku skôr, než sa hlasitosť stíši
-        prefs(ctx).edit().putInt("night_saved_volume", volume).commit()
+        prefs(ctx).edit().putInt(volumeKey(stream), volume).commit()
+    }
+
+    /** Médiá majú kľúč zo starších verzií (0.6.0 - 0.6.4). */
+    private fun volumeKey(stream: Int): String =
+        if (stream == AudioManager.STREAM_MUSIC) "night_saved_volume" else "saved_volume_$stream"
+
+    /** Režim zvonenia (AudioManager.RINGER_MODE_*), ak ho stíšenie zmenilo; -1 = nič na obnovenie. */
+    fun savedRinger(ctx: Context): Int = prefs(ctx).getInt("saved_ringer", -1)
+
+    fun setSavedRinger(ctx: Context, mode: Int) {
+        prefs(ctx).edit().putInt("saved_ringer", mode).commit()
     }
 }
 

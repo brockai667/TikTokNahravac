@@ -231,6 +231,8 @@ class Replayer(
             denyActive = true
             deniedSeen.clear()
             launchedTikTok = false
+            // Ticho: ručný beh si ho drží tu (kým sa TikTok nezavrie), nočný sám až po zhasnutie telefónu.
+            if (!unattendedRun) Silence.start(service)
             val report = try {
                 runQueue(items)
             } catch (e: Exception) {
@@ -243,6 +245,7 @@ class Replayer(
             } finally {
                 denyActive = false
                 currentChannel = null
+                if (!unattendedRun) Silence.stop(service)
             }
             try {
                 onFinish?.invoke(report)
@@ -352,8 +355,17 @@ class Replayer(
         val tail = (abortReason?.let { "\n$it" } ?: "") +
             (if (names.isEmpty()) "" else "\nNepodarilo sa: ${names.joinToString()} (diagnostika uložená)") +
             (if (unsureNames.isEmpty()) "" else "\nNeoverené, pozri profil: ${unsureNames.joinToString()}")
-        overlay.show("$head: $okCount ${Feeds.zZo(items.size)} ${items.size} nahraných$tail")
-        overlay.hideAfter(if (tail.isEmpty()) 6_000 else 30_000)
+        val summary = "$head: $okCount ${Feeds.zZo(items.size)} ${items.size} nahraných$tail"
+        if (!unattended && !stopped && launchedTikTok) {
+            // Ručný beh: keď pri telefóne nikto nie je, po chvíli sa sám zhasne a zamkne.
+            val ms = if (tail.isEmpty()) 10_000L else 30_000L
+            overlay.show("$summary\nTelefón o chvíľu zhasne.", OverlayButton("Nechať zapnutý") { overlay.hide() })
+            overlay.hideAfter(ms)
+            (service as? TikTokAccessibilityService)?.screenOffLater(ms)
+        } else {
+            overlay.show(summary)
+            overlay.hideAfter(if (tail.isEmpty()) 6_000 else 30_000)
+        }
         // Pre nočný beh: všetko, čo nie je hotové ani neoverené (aj nespustené po Stop / strážcovi času), je neúspech.
         val unsureKeys = unsure.map { it.episode.key }.toSet()
         val notDone = items.filter { it.episode.key !in doneKeys && it.episode.key !in unsureKeys }

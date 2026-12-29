@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -21,6 +22,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Služba dostupnosti (predvolene VYPNUTÁ; zapína ju používateľ v systémových nastaveniach).
@@ -62,6 +64,10 @@ class TikTokAccessibilityService : AccessibilityService() {
 
         /** TikTok musí byť takto dlho bez priebehu odosielania, kým sa zavrie. */
         private const val UPLOAD_IDLE_MS = 8_000L
+
+        /** Zhasnutie telefónu: najviac toľko pokusov a po každom sa takto dlho čaká, či obrazovka zhasla. */
+        private const val OFF_TRIES = 3
+        private const val OFF_WAIT_MS = 3_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -71,9 +77,13 @@ class TikTokAccessibilityService : AccessibilityService() {
     private var overlay: Overlay? = null
     private var replayer: Replayer? = null
 
+    /** Platnosť naplánovaného zhasnutia ([screenOffLater]); nový beh ho zruší. */
+    private val offToken = AtomicInteger()
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        Silence.restoreIfPending(this) // proces spadol počas ticha a systém službu spustil znova
         val o = Overlay(this)
         overlay = o
         replayer = Replayer(this, o)
@@ -119,6 +129,7 @@ class TikTokAccessibilityService : AccessibilityService() {
     fun startRecording(ep: Episode, caption: String): Boolean {
         if (isBusy()) return false
         val r = replayer ?: return false
+        offToken.incrementAndGet()
         return r.learn(ep, caption)
     }
 
@@ -133,6 +144,7 @@ class TikTokAccessibilityService : AccessibilityService() {
     ): Boolean {
         if (isBusy()) return false
         val r = replayer ?: return false
+        offToken.incrementAndGet()
         return r.runAll(items, unattended, onFinish)
     }
 
@@ -148,6 +160,56 @@ class TikTokAccessibilityService : AccessibilityService() {
 
     /** Čas (uptime ms) posledného dotyku karty používateľom; 0 = žiadny. */
     fun overlayTouchedAt(): Long = overlay?.touchedAt ?: 0L
+
+    // ------------------------------------------------------------------
+    // Zhasnutie telefónu po nahrávaní
+    // ------------------------------------------------------------------
+
+    /**
+     * Zhasne a zamkne telefón (Android 9+) a overí, že obrazovka naozaj zhasla (najviac [OFF_TRIES] pokusy).
+     * True = nesvieti. Úplne vypnúť telefón appka nevie a ani nesmie: o 4:00 by sa už sám nezobudil.
+     * Volať mimo hlavného vlákna.
+     */
+    fun screenOff(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        for (i in 1..OFF_TRIES) {
+            if (!pm.isInteractive) return true
+            if (Build.VERSION.SDK_INT < 28) return false
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            val end = SystemClock.uptimeMillis() + OFF_WAIT_MS
+            while (pm.isInteractive && SystemClock.uptimeMillis() < end) Thread.sleep(100)
+        }
+        return !pm.isInteractive
+    }
+
+    /**
+     * Po ručnom nahrávaní: o [ms] telefón zhasne - ale nie, keď ho niekto používa (ťukol na kartu, otvoril inú appku)
+     * alebo sa medzitým spustilo niečo nové.
+     */
+    fun screenOffLater(ms: Long) {
+        val since = SystemClock.uptimeMillis()
+        val token = offToken.incrementAndGet()
+        val front = frontPackage()
+        handler.postDelayed({
+            val now = frontPackage()
+            val used = overlayTouchedAt() > since || (front != null && now != null && now != front)
+            if (instance === this && token == offToken.get() && !isBusy() && !used) {
+                Thread {
+                    try {
+                        screenOff()
+                    } catch (e: Exception) {
+                    }
+                }.start()
+            }
+        }, ms)
+    }
+
+    /** Balík appky, ktorá je práve v popredí (null = nedá sa zistiť). */
+    private fun frontPackage(): String? = try {
+        rootInActiveWindow?.packageName?.toString()
+    } catch (e: Exception) {
+        null
+    }
 
     // ------------------------------------------------------------------
     // Zavretie TikToku po nahrávaní
