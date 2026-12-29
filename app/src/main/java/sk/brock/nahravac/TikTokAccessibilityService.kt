@@ -83,7 +83,8 @@ class TikTokAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        Silence.restoreIfPending(this) // proces spadol počas ticha a systém službu spustil znova
+        // Hlasitosť sa tu zámerne nevracia: keď proces spadne počas nočného behu a systém službu spustí znova, TikTok
+        // môže ešte hrať v popredí. Vráti ju otvorenie appky, štart telefónu alebo ďalší nočný beh.
         val o = Overlay(this)
         overlay = o
         replayer = Replayer(this, o)

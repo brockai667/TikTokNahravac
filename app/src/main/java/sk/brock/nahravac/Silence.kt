@@ -104,7 +104,7 @@ object Silence {
         }
     }
 
-    /** Po páde procesu počas ticha (otvorenie appky, štart služby alebo telefónu): vráti hlasitosti, ak nič nebeží. */
+    /** Po páde procesu počas ticha (otvorenie appky, štart telefónu, ďalší nočný beh): vráti hlasitosti, ak nič nebeží. */
     @Synchronized
     fun restoreIfPending(ctx: Context) {
         if (users > 0) return
@@ -136,8 +136,10 @@ object Silence {
             if (st == MUSIC && keepMusicMuted) continue
             val v = Store.savedVolume(app, st)
             if (v < 0) continue
-            // Hlasitosť, ktorú medzitým zvýšil používateľ, ostáva jeho.
-            if (v == 0 || volume(am, st) > 0 || setVolume(am, st, v)) Store.setSavedVolume(app, st, -1)
+            // Hlasitosť, ktorú medzitým zvýšil používateľ, ostáva jeho. Keď systém zmenu potichu odmietne, záznam ostáva
+            // a skúsi sa to nabudúce.
+            val back = v == 0 || volume(am, st) > 0 || (setVolume(am, st, v) && volume(am, st) > 0)
+            if (back) Store.setSavedVolume(app, st, -1)
         }
         val ringer = Store.savedRinger(app)
         if (ringer >= 0) {

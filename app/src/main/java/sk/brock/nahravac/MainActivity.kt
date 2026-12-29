@@ -135,8 +135,7 @@ class MainActivity : Activity() {
         }
 
         askNotificationPermission()
-        // Po vynútenom zastavení appky systém budíky zmaže; hlasitosť po spadnutom behu sa vráti.
-        Silence.restoreIfPending(this)
+        // Po vynútenom zastavení appky systém budíky zmaže.
         NightRun.schedule(this)
         try {
             channels = Repo.loadChannels(this)
@@ -148,6 +147,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Po spadnutom behu alebo po noci, na konci ktorej ešte niečo hralo; počas behu nerobí nič.
+        Silence.restoreIfPending(this)
         updateHeader()
         updateNight()
         render() // stav sa mohol zmeniť, kým appka bola na pozadí
